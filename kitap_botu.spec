@@ -16,8 +16,8 @@ for pkg in ['telethon', 'bs4', 'requests', 'ftfy', 'cloudscraper', 'dotenv']:
     binaries  += b
     hiddenimports += h
 
-# kitap_botu paketini dahil et
-datas += [('kitap_botu', 'kitap_botu')]
+# Yalnizca ornek .env sablonunu dahil et (gercek .env veya loglar asla paketlenmez)
+datas += [('kitap_botu/.env.example', '.')]
 
 a = Analysis(
     ['kitap_botu/main.py'],
@@ -26,6 +26,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports + [
         'kitap_botu',
+        'kitap_botu.kurulum',
         'kitap_botu.config',
         'kitap_botu.ayarlar',
         'kitap_botu.logger',
@@ -48,6 +49,7 @@ a = Analysis(
         'kitap_botu.scrapers.storytel',
         'kitap_botu.scrapers.marti',
         'kitap_botu.scrapers.open_library',
+        'kitap_botu.scrapers.dinamik',
         'kitap_botu.telegram.client',
         'kitap_botu.telegram.islemci',
         'kitap_botu.telegram.komutlar',
@@ -55,11 +57,12 @@ a = Analysis(
         'cryptg', 'pyaes', 'rsa',
         'aiohttp', 'async_timeout',
         'sqlite3', '_sqlite3',
+        'tkinter', 'tkinter.ttk', 'tkinter.messagebox',
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'numpy', 'PIL', 'PyQt5'],
+    excludes=['matplotlib', 'numpy', 'PIL', 'PyQt5'],
     noarchive=False,
 )
 

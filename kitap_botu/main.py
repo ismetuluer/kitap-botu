@@ -15,10 +15,19 @@ import os
 
 # "python main.py" ile klasör içinden çalıştırıldığında
 # kitap_botu paketinin üst dizinini sys.path'e ekle.
-_burada = os.path.dirname(os.path.abspath(__file__))
-_ust    = os.path.dirname(_burada)
-if _ust not in sys.path:
-    sys.path.insert(0, _ust)
+if getattr(sys, "frozen", False):
+    os.chdir(os.path.dirname(os.path.abspath(sys.executable)))
+else:
+    _burada = os.path.dirname(os.path.abspath(__file__))
+    _ust    = os.path.dirname(_burada)
+    if _ust not in sys.path:
+        sys.path.insert(0, _ust)
+
+# config.py yüklenmeden önce .env dosyasını kontrol et; eksikse kurulum formunu aç.
+from kitap_botu.kurulum import env_kontrol_et_ve_kur
+_zorla_kurulum = any(arg in ("--kurulum", "--ayar") for arg in sys.argv[1:])
+if not env_kontrol_et_ve_kur(zorla_form=_zorla_kurulum):
+    sys.exit(0)
 
 from kitap_botu.config import (
     SURUM, HEDEF_KANALLAR,

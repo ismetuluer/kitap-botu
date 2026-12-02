@@ -36,11 +36,7 @@ if %errorlevel% neq 0 (
     pause & exit /b 1
 )
 
-:: .env kopyala
-if exist "kitap_botu\.env" (
-    copy "kitap_botu\.env" "dist\KitapBotu\.env" >nul
-    echo [OK] .env dist klasorune kopyalandi
-)
+:: Yalnizca ornek .env sablonunu kopyala (ozel .env asla kopyalanmaz)
 if exist "kitap_botu\.env.example" (
     copy "kitap_botu\.env.example" "dist\KitapBotu\.env.example" >nul
 )
@@ -48,7 +44,7 @@ if exist "kitap_botu\.env.example" (
 echo.
 echo [TAMAM] Derleme tamamlandi!
 echo [BILGI] dist\KitapBotu\ klasorunu istediginiz yere kopyalayabilirsiniz.
-echo [BILGI] .env dosyasini doldurun ve KitapBotu.exe calistirin.
+echo [BILGI] KitapBotu.exe ilk acilista .env yoksa kurulum formunu otomatik acar.
 echo.
 pause
 endlocal

@@ -10,7 +10,7 @@ Diğer tüm modüller buradan import eder:
 
 import os
 import sys
-from dotenv import load_dotenv
+from kitap_botu.kurulum import env_yukle
 from kitap_botu.logger import get_logger
 
 logger = get_logger(__name__)
@@ -22,7 +22,7 @@ if sys.platform.startswith("win"):
     except AttributeError:
         pass
 
-load_dotenv()
+env_yukle()
 
 # ==============================================================================
 # Sürüm
