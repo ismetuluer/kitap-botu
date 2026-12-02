@@ -1,0 +1,13 @@
+# Telegram istemcisi
+telethon>=1.34.0
+
+# Web kazıma
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+cloudscraper>=1.2.71   # Opsiyonel — Cloudflare korumalı siteler için
+
+# Metin işleme
+ftfy>=6.1.3
+
+# Ortam değişkenleri
+python-dotenv>=1.0.0

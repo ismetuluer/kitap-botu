@@ -1,0 +1,449 @@
+"""
+telegram/islemci.py — Telegram mesaj işleme çekirdeği v9.4
+
+Değişiklikler:
+  - Oy sayısı okunur format: 59296 → 59.296
+  - Dosya satırı formatı düzeltildi: 💾 PDF · (Clear Scan)
+  - Kaynak linki: Kaynak: Kitapyurdu
+  - <code> etiketleri yok
+"""
+
+import asyncio
+import html
+import re
+
+from telethon.errors import MessageNotModifiedError
+
+from kitap_botu import ayarlar
+from kitap_botu import durum
+from kitap_botu.arama import kitap_bilgisi_getir, zenginlestir, katki_ekle, _run
+from kitap_botu.logger import get_logger
+from kitap_botu.metin.temizleme import metni_temizle, basit_bilgi_cikar
+from kitap_botu.scrapers import goodreads
+from kitap_botu.veri.model import veri_kalibi, durum_belirle
+
+logger = get_logger(__name__)
+
+# Bot kartının imzası — dinleyiciler.py ile senkron olmalı
+BOT_IMZALARI = ("👤", "📘", "💾")
+
+# Kaynak URL → görünen ad
+_KAYNAK_LABEL: dict[str, str] = {
+    "kitapyurdu.com":     "Kitapyurdu",
+    "amazon.com.tr":      "Amazon TR",
+    "1000kitap.com":      "1000Kitap",
+    "bkmkitap.com":       "BKM Kitap",
+    "idefix.com":         "İdefix",
+    "goodreads.com":      "Goodreads",
+    "storytel.com":       "Storytel",
+    "martiyayinlari.com": "Martı Yayınları",
+    "openlibrary.org":    "Open Library",
+}
+
+
+def _kaynak_label(url: str) -> str:
+    """URL'den kaynak adını çıkarır. Dinamik kaynakları ve tanınmayan siteleri de kapsar."""
+    if not url:
+        return None
+    # Önce dinamik (sihirbazla eklenmiş) kaynaklara bak
+    try:
+        from kitap_botu import ayarlar as _ay
+        for domain, ad in (_ay.dinamik_kaynaklar() or {}).items():
+            if domain in url:
+                return ad
+    except Exception:
+        pass
+    # Sabit kod yazılmış kaynaklar
+    for domain, label in _KAYNAK_LABEL.items():
+        if domain in url:
+            return label
+    # DÜZELTİLDİ: Yerleşik listede olmayan (evrensel kaynaktan gelen)
+    # bir site ise, "Evrensel" yazmak yerine dinamik.site_adi_uret()
+    # ile gerçek site adını türet.
+    try:
+        from kitap_botu.scrapers.dinamik import site_adi_uret
+        return site_adi_uret(url)
+    except Exception:
+        return None
+
+
+def _oy_formatla(sayi_str: str) -> str:
+    """59296 → 59.296  (binlik nokta ayracı)"""
+    try:
+        sayi = int(str(sayi_str).replace(".", "").replace(",", ""))
+        return f"{sayi:,}".replace(",", ".")
+    except (ValueError, TypeError):
+        return str(sayi_str)
+
+
+def _kart_olustur(bilgi: dict, dosya_turu: str, durum_bilgisi: str, kaynak: str = None,
+                  aciklama_limit: int | None = None) -> str:
+    """
+    Telegram HTML bilgi kartı.
+
+    Sıralama:
+      1. KİMLİK   : Yazar · Başlık
+      2. KİTAP    : Seri · Tür · Puan (okunur oy sayısı)
+      3. YAYIN    : Yayınevi · Çevirmen · Özgün Ad · Tarih · Sayfa · ISBN
+      4. DOSYA    : 💾 PDF · (Clear Scan)
+      5. AÇIKLAMA : Genişleyebilir
+      6. KAYNAK   : Kaynak: Kitapyurdu
+      
+    """
+    e = html.escape
+
+    baslik   = e(bilgi.get("baslik")  or "Bilinmiyor")
+    yazar    = e(bilgi.get("yazar")   or "Bilinmiyor")
+    ozet_raw = bilgi.get("aciklama")  or "Açıklama yok."
+    if aciklama_limit is not None and len(ozet_raw) > aciklama_limit:
+        ozet_raw = ozet_raw[:max(aciklama_limit - 3, 0)].rstrip() + "…"
+    ozet = e(ozet_raw)
+
+    # ── 1. KİMLİK
+    m  = f"👤 <b>Yazar</b>  {yazar}\n"
+    m += f"📘 <b>Kitap</b>  {baslik}\n"
+
+    # ── 2. KİTAP BİLGİSİ
+    if bilgi.get("seri"):
+        m += f"🔖 <b>Seri</b>  {e(bilgi['seri'])}\n"
+    if bilgi.get("turu"):
+        m += f"🏷  <b>Tür</b>  {e(bilgi['turu'])}\n"
+    if bilgi.get("puan"):
+        puan_str = f"⭐ <b>Puan</b>  {e(str(bilgi['puan']))}"
+        if bilgi.get("oy_sayisi"):
+            puan_str += f"  <i>({_oy_formatla(bilgi['oy_sayisi'])} oy)</i>"
+        m += puan_str + "\n"
+
+    # ── 3. YAYIN BİLGİSİ
+    if bilgi.get("yayinevi") and ayarlar.al("kart_goster_yayinevi"):
+        m += f"🏢 <b>Yayınevi</b>  {e(bilgi['yayinevi'])}\n"
+    if bilgi.get("cevirmen"):
+        m += f"🌐 <b>Çevirmen</b>  {e(bilgi['cevirmen'])}\n"
+    if bilgi.get("orijinal_ad"):
+        m += f"🔤 <b>Özgün Ad</b>  {e(bilgi['orijinal_ad'])}\n"
+    if bilgi.get("tarih") and ayarlar.al("kart_goster_tarih"):
+        m += f"📅 <b>Tarih</b>  {e(str(bilgi['tarih']))}\n"
+    if bilgi.get("sayfa") and ayarlar.al("kart_goster_sayfa"):
+        m += f"📄 <b>Sayfa</b>  {e(str(bilgi['sayfa']))}\n"
+    if bilgi.get("isbn") and ayarlar.al("kart_goster_isbn"):
+        m += f"🔢 <b>ISBN</b>  {e(str(bilgi['isbn']))}\n"
+
+    # ── 4. DOSYA BİLGİSİ  →  💾 PDF · (Clear Scan)
+    m += f"\n💾 {e(dosya_turu)}  ·  ({e(durum_bilgisi)})\n"
+
+    # ── 5. AÇIKLAMA
+    m += f"\n📝 <b>Açıklama</b>\n<blockquote expandable>{ozet}</blockquote>"
+
+    # ── 6. KAYNAKLAR  →  🔗 Kaynak: Kitapyurdu, Goodreads, 1000Kitap
+    # Asıl kaynak + karta alan ekleyen diğer kaynaklar (bkz. arama.katki_ekle),
+    # virgülle ayrılmış, her biri kendi sayfasına link.
+    kaynaklar = []
+    ana_label = None
+    if bilgi.get("link"):
+        ana_label = _kaynak_label(bilgi["link"]) or kaynak or "Kaynak"
+        kaynaklar.append(f'<a href="{e(bilgi["link"])}">{e(ana_label)}</a>')
+    for k in bilgi.get("ek_kaynaklar") or []:
+        if k["ad"] == ana_label:
+            continue
+        if k.get("link"):
+            kaynaklar.append(f'<a href="{e(k["link"])}">{e(k["ad"])}</a>')
+        else:
+            kaynaklar.append(e(k["ad"]))
+    if kaynaklar:
+        m += "\n\n🔗 Kaynak: " + ", ".join(kaynaklar)
+
+    return m
+
+
+# ---------------------------------------------------------------------------
+# /form ve /uygula — Elle veri girişi akışı
+# ---------------------------------------------------------------------------
+#
+# Kullanıcı bir kitap mesajının ÜZERİNE "/form" yazdığında bot, tüm
+# alanları BOŞ olarak gösteren bir şablon kart üretir (yalnızca
+# etiketler görünür, hiçbir arama yapılmaz). Kullanıcı bu şablonu elle
+# doldurup en alta "/uygula" ekleyip tekrar düzenlediğinde, bot SADECE
+# "/uygula" satırını siler ve mesajın geri kalanını olduğu gibi bırakır
+# — hiçbir kaynakta arama yapılmaz, kullanıcının yazdığı METİN nihai
+# kart olarak kabul edilir.
+
+_FORM_SABLONU = (
+    "👤 <b>Yazar</b>  \n"
+    "📘 <b>Kitap</b>  \n"
+    "🔖 <b>Seri</b>  \n"
+    "🏷  <b>Tür</b>  \n"
+    "⭐ <b>Puan</b>  \n"
+    "🏢 <b>Yayınevi</b>  \n"
+    "🌐 <b>Çevirmen</b>  \n"
+    "🔤 <b>Özgün Ad</b>  \n"
+    "📅 <b>Tarih</b>  \n"
+    "📄 <b>Sayfa</b>  \n"
+    "🔢 <b>ISBN</b>  \n"
+    "\n💾 {dosya_turu}  ·  ({durum_bilgisi})\n"
+    "\n📝 <b>Açıklama</b>\n<blockquote expandable></blockquote>"
+    "\n\n<i>Yukarıdaki alanları doldurun. Bitirince en alta "
+    "/uygula yazıp tekrar gönderin — bot hiçbir kaynakta arama yapmadan "
+    "yazdığınızı olduğu gibi kaydedecek.</i>"
+)
+
+
+def form_sablonu_olustur(dosya_turu: str, durum_bilgisi: str) -> str:
+    """/form komutu için boş şablon kartı üretir."""
+    return _FORM_SABLONU.format(dosya_turu=html.escape(dosya_turu),
+                                 durum_bilgisi=html.escape(durum_bilgisi))
+
+
+def uygula_komutu_mu(text: str) -> bool:
+    """Mesajda /uygula komutu var mı (form doldurma sonrası) kontrol eder."""
+    return bool(re.search(r"(^|\s)/uygula(\s|$)", text or ""))
+
+
+def uygula_isle(text: str) -> str:
+    """
+    /uygula komutunu metinden temizler, geri kalanını GÜVENLİ HTML
+    olarak döndürür.
+
+    KRİTİK DÜZELTME: Önceki sürüm, Telethon'dan gelen mesaj metnini
+    (mesaj.text) HAM HTML sanıp doğrudan parse_mode="html" ile tekrar
+    gönderiyordu. Ancak kullanıcının kendi yazdığı serbest metin
+    içinde "<", ">" gibi karakterler geçerse, bu metin GEÇERSİZ/YARIM
+    HTML olarak yorumlanıyor ve Telethon'un parse_mode="html"
+    ayrıştırıcısı "ValueError: Failed to parse message" hatasıyla
+    çöküyordu — bu da botun tamamen kilitlenmesine (fatal error) yol
+    açabiliyordu.
+
+    ÇÖZÜM: Kullanıcının döndürdüğü metin ARTIK HTML olarak GÜVENİLMEZ.
+    Önce tüm HTML özel karakterleri (<, >, &) escape edilir (böylece
+    kullanıcının yazdığı hiçbir karakter asla etiket olarak
+    yorumlanmaz), sonra yalnızca botun KENDİ eklediği ve güvenliği
+    bilinen birkaç biçimlendirme kalıbı (📝 Açıklama başlığı vb.)
+    tekrar HTML'e çevrilir. Bu sayede kullanıcı formda ne yazarsa
+    yazsın (< > & dahil) mesaj ASLA bozulmaz veya botu çökertmez.
+    """
+    temiz = re.sub(r"(^|\s)/uygula(\s|$)", " ", text).strip()
+    if not temiz:
+        return temiz
+
+    # Önce TÜMÜNÜ güvenli hale getir — kullanıcının yazdığı hiçbir
+    # karakter artık HTML etiketi olarak yorumlanamaz.
+    guvenli = html.escape(temiz)
+
+    # Botun kendi şablonunda kullandığı sabit başlıkları (kullanıcı
+    # silmediyse) tekrar kalın yapmak için, yalnızca satır başındaki
+    # bilinen emoji+etiket kalıplarını arayıp GÜVENLİ şekilde <b> ile
+    # sarıyoruz. Bu regex kullanıcı girdisiyle DEĞİL, yalnızca sabit
+    # emoji listesiyle eşleşir; bu yüzden risksizdir.
+    def _kalin_yap(m: "re.Match") -> str:
+        return f"{m.group(1)} <b>{m.group(2)}</b>"
+
+    etiket_deseni = (
+        r"(👤|📘|🔖|🏷 ?|⭐|🏢|🌐|🔤|📅|📄|🔢|📝)\s+"
+        r"(Yazar|Kitap|Seri|Tür|Puan|Yayınevi|Çevirmen|Özgün Ad|"
+        r"Tarih|Sayfa|ISBN|Açıklama)"
+    )
+    guvenli = re.sub(etiket_deseni, _kalin_yap, guvenli)
+
+    return guvenli
+
+
+
+
+
+async def islem_yap(
+    mesaj,
+    zorla_guncelle: bool = False,
+    sadece_dosya_adi: bool = False,
+) -> None:
+    if not mesaj.file or not mesaj.file.name:
+        return
+    dosya_adi = mesaj.file.name.lower()
+    if not (dosya_adi.endswith(".pdf") or dosya_adi.endswith(".epub")):
+        return
+
+    text = mesaj.text or ""
+    dosya_turu    = "PDF" if dosya_adi.endswith(".pdf") else "EPUB"
+    durum_bilgisi = durum_belirle(mesaj.file.name)
+
+    # ── /form ──────────────────────────────────────────────────────────────
+    # Kullanıcı boş bir şablon ister. Hiçbir arama/istatistik/önbellek
+    # işlemi yapılmaz — yalnızca boş etiketli kart gösterilir.
+    if re.search(r"(^|\s)/form(\s|$)", text):
+        try:
+            await mesaj.edit(
+                text=form_sablonu_olustur(dosya_turu, durum_bilgisi),
+                parse_mode="html", link_preview=False,
+            )
+        except MessageNotModifiedError:
+            pass
+        except Exception:
+            logger.warning("/form kartı gösterilirken hata", exc_info=True)
+        return
+
+    # ── /uygula ────────────────────────────────────────────────────────────
+    # Kullanıcı formu elle doldurup /uygula ekledi. HİÇBİR kaynakta arama
+    # yapılmaz; yalnızca "/uygula" ibaresi temizlenip mesaj olduğu gibi
+    # bırakılır (kullanıcının yazdığı metin GÜVENLİ HTML olarak escape
+    # edilip yeniden kalınlaştırılır — bkz. uygula_isle). Veritabanına
+    # da kaydedilmez — bu tamamen kullanıcının kendi elle girdiği, tek
+    # seferlik bir düzenlemedir; sonraki bir /good veya link paylaşımı
+    # normal şekilde çalışmaya devam eder.
+    if uygula_komutu_mu(text):
+        temiz_metin = uygula_isle(text)
+        try:
+            await mesaj.edit(text=temiz_metin, parse_mode="html", link_preview=False)
+            logger.info("✅ /uygula: kullanıcı verisi hiçbir arama yapılmadan kaydedildi (%s)",
+                        mesaj.file.name)
+        except MessageNotModifiedError:
+            pass
+        except Exception:
+            logger.warning("/uygula HTML ile başarısız oldu, düz metin deneniyor", exc_info=True)
+            # Son çare güvenlik ağı: HTML parse'ı beklenmedik bir
+            # nedenle yine başarısız olursa, en azından kullanıcının
+            # verisini düz metin olarak kaydedip mesajı boş/hatalı
+            # bırakmayalım.
+            try:
+                duz_metin = re.sub(r"(^|\s)/uygula(\s|$)", " ", text).strip()
+                await mesaj.edit(text=duz_metin, parse_mode=None, link_preview=False)
+                logger.info("✅ /uygula: düz metin olarak kaydedildi (%s)", mesaj.file.name)
+            except Exception:
+                logger.error("/uygula düz metin denemesi de başarısız oldu", exc_info=True)
+        return
+
+    durum.arttir("toplam_taranan")
+    durum.guncelle(su_an_islenen=mesaj.file.name, aktif_kanal_id=mesaj.chat_id)
+
+    # Manuel Goodreads kısmi güncelleme
+    manuel_gr_link = None
+    if "/good" in text:
+        m = re.search(r"/good(?:reads)?\s+(https?://[^\s]+)", text)
+        if m:
+            manuel_gr_link = m.group(1)
+            text           = text.replace(m.group(0), "").strip()
+            zorla_guncelle = True
+
+    bot_imzasi      = any(s in text for s in BOT_IMZALARI)
+    has_link        = "http" in text
+    manuel_mudahale = has_link or (text.strip() and not bot_imzasi)
+
+    if bot_imzasi and not zorla_guncelle and not has_link:
+        return
+
+    if sadece_dosya_adi:
+        adaylar = [(mesaj.file.name, False)]
+    elif has_link:
+        adaylar = [(text, True)]
+    elif manuel_mudahale:
+        adaylar = [(text, True)]
+    else:
+        adaylar = [(mesaj.file.name, False)]
+
+    bilgi: dict | None = None
+    kaynak: str | None = None
+
+    for arama_metni, manuel_mod in adaylar:
+        if not arama_metni.strip():
+            continue
+        bilgi, kaynak = await kitap_bilgisi_getir(
+            arama_metni, manuel_mod=manuel_mod
+        )
+        if bilgi:
+            break
+
+    # NOT: Kullanıcı yalnızca SADE bir Goodreads linki paylaşırsa (örn.
+    # "https://goodreads.com/book/show/..." — /good komutu OLMADAN),
+    # bu zaten yukarıdaki kitap_bilgisi_getir() → arama.py'deki
+    # DIREKT_URL_KAYNAKLAR eşleşmesiyle goodreads.ara(direct_url=...)
+    # çağrılır ve TÜM alanlar (yazar, açıklama, orijinal ad, çevirmen
+    # varsa, puan, tür, seri) doldurulur. Bu, her Türkçe kitabın ayrı
+    # bir Goodreads sayfası olmayabileceği gerçeğiyle tutarlıdır —
+    # kullanıcı özellikle bir Goodreads linki verdiyse, o an elindeki
+    # TEK kaynak odur ve tam veri beklenir.
+    #
+    # /good <link> KOMUTU ise farklı bir niyeti temsil eder: kullanıcı
+    # zaten başka bir kaynaktan (Kitapyurdu vb.) doğru Türkçe veriyi
+    # bulmuştur, yalnızca Goodreads'in EK verilerini (puan/oy/tür/seri)
+    # istemektedir — bu yüzden /good'da yalnızca zenginleştirme
+    # yapılır, mevcut doğru veriler asla Goodreads verisiyle ezilmez.
+    if manuel_gr_link and bilgi:
+        try:
+            ek = await _run(goodreads.ara, None, direct_url=manuel_gr_link)
+            gr_alanlar = ("puan", "oy_sayisi", "turu", "seri")
+            guncellendi = False
+            if ek:
+                # /good yalnızca EK bir zenginleştirmedir — asıl bilgi
+                # başka bir kaynaktan (Kitapyurdu vb.) zaten gelmiştir,
+                # Goodreads yalnızca puan/tür/seri/oy tamamlar. Mevcut
+                # doğru Türkçe veriler asla ezilmez.
+                for field in gr_alanlar:
+                    if ek.get(field):
+                        bilgi[field] = ek[field]
+                        guncellendi = True
+                # Kaynak linki asıl kaynakta (örn. Kitapyurdu) kalır;
+                # Goodreads, katkı yaptıysa kartta "Zenginleştirme"
+                # satırında kendi linkiyle gösterilir.
+                if guncellendi:
+                    katki_ekle(bilgi, "Goodreads", manuel_gr_link)
+
+            if not guncellendi:
+                # Goodreads linki bir şey vermedi (muhtemelen WAF engeli).
+                # Kullanıcının niyeti "bu kitabı zenginleştir" olduğu için
+                # sessizce vazgeçmek yerine yedek kaynağı (1000Kitap)
+                # dener — bkz. arama.py.
+                logger.info("/good: Goodreads linki veri döndürmedi, yedek kaynaklar deneniyor")
+                from kitap_botu.arama import zenginlestir_yedek_kaynaklar
+                await zenginlestir_yedek_kaynaklar(bilgi)
+        except Exception:
+            logger.warning("/good GR güncellemesi hatası", exc_info=True)
+
+    if bilgi:
+        if not manuel_gr_link:
+            await zenginlestir(bilgi)
+
+    if not bilgi:
+        durum.arttir("bulunamayan")
+        basit  = basit_bilgi_cikar(mesaj.file.name)
+        bilgi  = veri_kalibi()
+        bilgi["baslik"]   = basit["baslik"]
+        bilgi["yazar"]    = basit["yazar"]
+        bilgi["aciklama"] = "Açıklama bulunamadı."
+        kaynak = "Tahmin"
+        logger.info("Bulunamadı, tahmin: %s", mesaj.file.name)
+    else:
+        durum.arttir("bulunan")
+
+    metin_msg = _kart_olustur(bilgi, dosya_turu, durum_bilgisi, kaynak)
+    # İlk denemede açıklama kısaltılmaz (Telegram Premium sınırı yüksek).
+    # Telegram API yine de MediaCaptionTooLongError döndürürse (çok uzun
+    # açıklamalarda veya Premium olmayan hesapta) kademeli kısaltılır.
+    _limitler = [3500, 2800, 1800, 1400, 900, 500, 250, 0]
+
+    # FloodWaitError: Telegram hız sınırına takıldık.
+    # Toplu atışlarda çok sık düzenleme yapıldığında bu olur.
+    # Bekleme süresini sayıp bekle, sonra tekrar dene.
+    for _deneme in range(12):
+        try:
+            await mesaj.edit(text=metin_msg, parse_mode="html", link_preview=False)
+            etiket = "BULUNDU" if kaynak != "Tahmin" else "TAHMİN"
+            logger.info("✅ %s: %s (%s)", etiket,
+                        html.escape(bilgi.get("baslik") or ""), kaynak)
+            # Sonraki düzenleme için minimum bekleme (hız sınırı önlemi)
+            await asyncio.sleep(6)
+            break
+        except MessageNotModifiedError:
+            break
+        except Exception as _exc:
+            _exc_type = type(_exc).__name__
+            if "FloodWait" in _exc_type or "FloodWaitError" in _exc_type:
+                # Bekleme süresini al
+                _bekleme = getattr(_exc, "seconds", None) or getattr(_exc, "capture", None) or 60
+                logger.warning("FloodWait: %d saniye bekleniyor...", _bekleme)
+                await asyncio.sleep(int(_bekleme) + 5)
+                continue
+            if "MediaCaptionTooLong" in _exc_type and _limitler:
+                _lim = _limitler.pop(0)
+                logger.info("Kart caption sınırını aştı — açıklama %d karaktere kısaltılıyor.", _lim)
+                metin_msg = _kart_olustur(bilgi, dosya_turu, durum_bilgisi, kaynak,
+                                          aciklama_limit=_lim)
+                continue
+            logger.warning("Mesaj düzenleme hatası", exc_info=True)
+            break
