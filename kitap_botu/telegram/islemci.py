@@ -27,6 +27,17 @@ logger = get_logger(__name__)
 # Bot kartının imzası — dinleyiciler.py ile senkron olmalı
 BOT_IMZALARI = ("👤", "📘", "💾")
 
+# Toplu yüklemelerde aynı anda çok sayıda mesaj.edit() çağrısının FloodWait
+# tetiklemesini önlemek için düzenleme istekleri sıraya alınır.
+_duzenleme_kilidi: asyncio.Lock | None = None
+
+
+def _kilidi_al() -> asyncio.Lock:
+    global _duzenleme_kilidi
+    if _duzenleme_kilidi is None:
+        _duzenleme_kilidi = asyncio.Lock()
+    return _duzenleme_kilidi
+
 # Kaynak URL → görünen ad
 _KAYNAK_LABEL: dict[str, str] = {
     "kitapyurdu.com":     "Kitapyurdu",
@@ -419,31 +430,32 @@ async def islem_yap(
 
     # FloodWaitError: Telegram hız sınırına takıldık.
     # Toplu atışlarda çok sık düzenleme yapıldığında bu olur.
-    # Bekleme süresini sayıp bekle, sonra tekrar dene.
-    for _deneme in range(12):
-        try:
-            await mesaj.edit(text=metin_msg, parse_mode="html", link_preview=False)
-            etiket = "BULUNDU" if kaynak != "Tahmin" else "TAHMİN"
-            logger.info("✅ %s: %s (%s)", etiket,
-                        html.escape(bilgi.get("baslik") or ""), kaynak)
-            # Sonraki düzenleme için minimum bekleme (hız sınırı önlemi)
-            await asyncio.sleep(6)
-            break
-        except MessageNotModifiedError:
-            break
-        except Exception as _exc:
-            _exc_type = type(_exc).__name__
-            if "FloodWait" in _exc_type or "FloodWaitError" in _exc_type:
-                # Bekleme süresini al
-                _bekleme = getattr(_exc, "seconds", None) or getattr(_exc, "capture", None) or 60
-                logger.warning("FloodWait: %d saniye bekleniyor...", _bekleme)
-                await asyncio.sleep(int(_bekleme) + 5)
-                continue
-            if "MediaCaptionTooLong" in _exc_type and _limitler:
-                _lim = _limitler.pop(0)
-                logger.info("Kart caption sınırını aştı — açıklama %d karaktere kısaltılıyor.", _lim)
-                metin_msg = _kart_olustur(bilgi, dosya_turu, durum_bilgisi, kaynak,
-                                          aciklama_limit=_lim)
-                continue
-            logger.warning("Mesaj düzenleme hatası", exc_info=True)
-            break
+    # Kilit sayesinde düzenlemeler sırayla ve aralıklı yapılır.
+    async with _kilidi_al():
+        for _deneme in range(12):
+            try:
+                await mesaj.edit(text=metin_msg, parse_mode="html", link_preview=False)
+                etiket = "BULUNDU" if kaynak != "Tahmin" else "TAHMİN"
+                logger.info("✅ %s: %s (%s)", etiket,
+                            html.escape(bilgi.get("baslik") or ""), kaynak)
+                # Sonraki düzenleme için minimum bekleme (hız sınırı önlemi)
+                await asyncio.sleep(6)
+                break
+            except MessageNotModifiedError:
+                break
+            except Exception as _exc:
+                _exc_type = type(_exc).__name__
+                if "FloodWait" in _exc_type or "FloodWaitError" in _exc_type:
+                    # Bekleme süresini al
+                    _bekleme = getattr(_exc, "seconds", None) or getattr(_exc, "capture", None) or 60
+                    logger.warning("FloodWait: %d saniye bekleniyor...", _bekleme)
+                    await asyncio.sleep(int(_bekleme) + 5)
+                    continue
+                if "MediaCaptionTooLong" in _exc_type and _limitler:
+                    _lim = _limitler.pop(0)
+                    logger.info("Kart caption sınırını aştı — açıklama %d karaktere kısaltılıyor.", _lim)
+                    metin_msg = _kart_olustur(bilgi, dosya_turu, durum_bilgisi, kaynak,
+                                              aciklama_limit=_lim)
+                    continue
+                logger.warning("Mesaj düzenleme hatası", exc_info=True)
+                break

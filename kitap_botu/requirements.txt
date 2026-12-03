@@ -1,5 +1,6 @@
 # Telegram istemcisi
 telethon>=1.34.0
+cryptg>=0.6.0          # Hızlı ve kararlı AES-IGE şifreleme (pyaes yerine)
 
 # Web kazıma
 requests>=2.31.0
