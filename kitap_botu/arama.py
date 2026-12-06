@@ -54,7 +54,6 @@ DIREKT_URL_KAYNAKLAR: list[tuple] = [
 
 ACIKLAMA_KAYNAKLARI = [
     (kitapyurdu.ara, "Kitapyurdu"),
-    (idefix.ara,     "İdefix"),
     (bkm.ara,        "BKM Kitap"),
 ]
 

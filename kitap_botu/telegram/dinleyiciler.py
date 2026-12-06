@@ -55,8 +55,9 @@ def _bot_imzasi_mi(text: str) -> bool:
 
 def eksik_kart_mi(text: str | None) -> bool:
     """
-    Mesajın kartı boşsa, bot kartı hiç oluşmamışsa veya
-    'Açıklama bulunamadı.' / 'Açıklama yok.' içeriyorsa True döner.
+    Mesajın kartı boşsa, bot kartı hiç oluşmamışsa,
+    'Açıklama bulunamadı.' / 'Açıklama yok.' içeriyorsa veya
+    kaynağında İdefix geçiyorsa True döner.
     🔒 kilitli kartlar asla eksik sayılmaz.
     """
     metin = (text or "").strip()
@@ -65,6 +66,8 @@ def eksik_kart_mi(text: str | None) -> bool:
     if KILIT_SIMGESI in metin:
         return False
     if not _bot_imzasi_mi(metin):
+        return True
+    if "İdefix" in metin or "idefix" in metin.lower():
         return True
     kucuk = metin.lower()
     return any(isaret in kucuk for isaret in _EKSIK_ACIKLAMA_ISARETLERI)
@@ -234,7 +237,7 @@ async def _eksik_tarama() -> dict:
     eksik_bulunan = 0
     guncellenen = 0
     durduruldu = False
-    arama_ifadeleri = ("Açıklama bulunamadı", "Açıklama yok")
+    arama_ifadeleri = ("Açıklama bulunamadı", "Açıklama yok", "İdefix")
 
     for kanal_id in HEDEF_KANALLAR:
         if _tarama_durdur:

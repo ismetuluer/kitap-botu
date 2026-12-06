@@ -39,7 +39,7 @@ _VARSAYILANLAR: dict = {
 
     # Kaynak sırası ve aktiflik
     # Liste sırası öncelik sırasıdır.
-    "kaynak_sirasi": ["Kitapyurdu", "1000Kitap", "BKM Kitap", "İdefix", "Goodreads", "Amazon TR", "Google Arama"],
+    "kaynak_sirasi": ["Kitapyurdu", "1000Kitap", "BKM Kitap", "Goodreads", "Amazon TR", "Google Arama"],
     "pasif_kaynaklar": [],      # Bu listedeki kaynaklar atlanır
 
     # Goodreads davranışı
@@ -59,7 +59,7 @@ _VARSAYILANLAR: dict = {
 # Kaldırılmış kaynaklar: kullanıcının kayıtlı ayarlarında adı kalmış olsa bile
 # sıradan/pasif listesinden ayıklanır (aksi hâlde her aramada "eşleşme
 # bulunamadı" uyarısı verirdi).
-_KALDIRILAN_KAYNAKLAR = {"Hardcover", "Google Books"}
+_KALDIRILAN_KAYNAKLAR = {"Hardcover", "Google Books", "İdefix"}
 
 _ayarlar: dict = {}
 
