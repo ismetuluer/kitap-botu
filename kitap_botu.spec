@@ -16,8 +16,11 @@ for pkg in ['telethon', 'bs4', 'requests', 'ftfy', 'cloudscraper', 'dotenv']:
     binaries  += b
     hiddenimports += h
 
-# Yalnizca ornek .env sablonunu dahil et (gercek .env veya loglar asla paketlenmez)
-datas += [('kitap_botu/.env.example', '.')]
+# Yalnizca ornek .env sablonu ve uygulama ikonu dahil edilir (gercek .env veya loglar asla paketlenmez)
+datas += [
+    ('kitap_botu/.env.example', '.'),
+    ('kitap_botu/metabot.ico', 'kitap_botu'),
+]
 
 a = Analysis(
     ['kitap_botu/main.py'],
@@ -27,6 +30,7 @@ a = Analysis(
     hiddenimports=hiddenimports + [
         'kitap_botu',
         'kitap_botu.kurulum',
+        'kitap_botu.panel',
         'kitap_botu.config',
         'kitap_botu.ayarlar',
         'kitap_botu.logger',
@@ -73,7 +77,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='KitapBotu',
+    name='MetaBot',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -81,7 +85,7 @@ exe = EXE(
     console=True,           # Konsol penceresi acik kalmali (log icin)
     disable_windowed_traceback=False,
     argv_emulation=False,
-    icon=None,              # Ikon eklemek isterseniz: icon='icon.ico'
+    icon='kitap_botu/metabot.ico',
 )
 
 coll = COLLECT(
@@ -92,5 +96,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='KitapBotu',
+    name='MetaBot',
 )

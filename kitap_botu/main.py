@@ -29,6 +29,7 @@ _zorla_kurulum = any(arg in ("--kurulum", "--ayar") for arg in sys.argv[1:])
 if not env_kontrol_et_ve_kur(zorla_form=_zorla_kurulum):
     sys.exit(0)
 
+from kitap_botu import panel
 from kitap_botu.config import (
     SURUM, HEDEF_KANALLAR,
     GECMIS_TARAMA_AKTIF, ZORLA_GUNCELLEME_MODU,
@@ -57,14 +58,17 @@ faulthandler.enable(file=_crash_dosyasi, all_threads=True)
 
 
 async def main() -> None:
-    logger.info("Bot başlatılıyor... (%s)", SURUM)
+    logger.info("MetaBot başlatılıyor... (%s)", SURUM)
 
     # Telegram'a bağlan
     await client.start()
-    logger.info("Bot aktif! İzlenen kanal sayısı: %d", len(HEDEF_KANALLAR))
+    logger.info("MetaBot aktif! İzlenen kanal sayısı: %d", len(HEDEF_KANALLAR))
 
     # Komut menüsünü ayarla (bot hesabı modunda çalışır)
     await menu_ayarla()
+
+    mod_etiket = "Geçmiş + Canlı" if GECMIS_TARAMA_AKTIF else "Canlı mod"
+    panel.baslik_goster(SURUM, len(HEDEF_KANALLAR), mod_etiket)
 
     if GECMIS_TARAMA_AKTIF:
         asyncio.create_task(gecmis_taramasi_gorevi(ZORLA_GUNCELLEME_MODU))

@@ -1,5 +1,5 @@
 """
-telegram/komutlar.py — v9.5
+telegram/komutlar.py — MetaBot v1.0
 
 INLINE BUTON NEDEN ÇALIŞMIYOR:
   Telegram API, user-account (kişisel hesap) ile inline buton (InlineKeyboardMarkup)
@@ -103,7 +103,7 @@ async def _durum_metni() -> str:
     rapor   = http.saglik_raporu()
     sorunlu = [k for k, v in rapor.items()
                if v.get("devre_disi_kadar") and datetime.now() < v["devre_disi_kadar"]]
-    msg  = f"📊 <b>Durum Paneli</b> — <code>{SURUM}</code>\n\n"
+    msg  = f"📊 <b>MetaBot Durum Paneli</b> — <code>{SURUM}</code>\n\n"
     msg += f"⏱ Uptime: <code>{str(calisma).split('.')[0]}</code>\n"
     msg += f"📢 Kanal: <code>{len(HEDEF_KANALLAR)}</code>\n\n"
     msg += "<b>🔢 İstatistik</b>\n"

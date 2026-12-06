@@ -118,15 +118,27 @@ def _gui_form_ac(yol: Path) -> bool:
     sonuc = {"kaydedildi": False}
 
     root = tk.Tk()
-    root.title("Kitap Botu - Ayar Kurulumu")
+    root.title("MetaBot - Ayar Kurulumu")
     root.resizable(False, False)
+    try:
+        meipass = getattr(sys, "_MEIPASS", None)
+        ikon_adaylar = [
+            Path(meipass) / "kitap_botu" / "metabot.ico" if meipass else None,
+            Path(__file__).resolve().parent / "metabot.ico",
+        ]
+        for aday in ikon_adaylar:
+            if aday and aday.exists():
+                root.iconbitmap(str(aday))
+                break
+    except Exception:
+        pass
 
     ana = ttk.Frame(root, padding=18)
     ana.grid(row=0, column=0, sticky="nsew")
 
     ttk.Label(
         ana,
-        text="Kitap Botu - .env Kurulumu",
+        text="MetaBot - .env Kurulumu",
         font=("Segoe UI", 13, "bold"),
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
 
@@ -203,7 +215,7 @@ def _gui_form_ac(yol: Path) -> bool:
 def _terminal_form_ac(yol: Path) -> bool:
     """GUI acilamazsa terminal uzerinden .env bilgilerini toplar."""
     mevcut = _mevcut_degerler(yol)
-    print("\n=== Kitap Botu - .env Kurulumu ===")
+    print("\n=== MetaBot - .env Kurulumu ===")
     print(f"Dosya: {yol}\n")
     while True:
         degerler = {

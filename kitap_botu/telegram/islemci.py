@@ -1,21 +1,17 @@
 """
-telegram/islemci.py — Telegram mesaj işleme çekirdeği v9.4
-
-Değişiklikler:
-  - Oy sayısı okunur format: 59296 → 59.296
-  - Dosya satırı formatı düzeltildi: 💾 PDF · (Clear Scan)
-  - Kaynak linki: Kaynak: Kitapyurdu
-  - <code> etiketleri yok
+telegram/islemci.py — MetaBot mesaj işleme çekirdeği v1.0
 """
 
 import asyncio
 import html
 import re
+import time
 
 from telethon.errors import MessageNotModifiedError
 
 from kitap_botu import ayarlar
 from kitap_botu import durum
+from kitap_botu import panel
 from kitap_botu.arama import kitap_bilgisi_getir, zenginlestir, katki_ekle, _run
 from kitap_botu.logger import get_logger
 from kitap_botu.metin.temizleme import metni_temizle, basit_bilgi_cikar
@@ -271,6 +267,7 @@ async def islem_yap(
     if not (dosya_adi.endswith(".pdf") or dosya_adi.endswith(".epub")):
         return
 
+    baslangic_ts = time.monotonic()
     text = mesaj.text or ""
     dosya_turu    = "PDF" if dosya_adi.endswith(".pdf") else "EPUB"
     durum_bilgisi = durum_belirle(mesaj.file.name)
@@ -304,6 +301,7 @@ async def islem_yap(
             await mesaj.edit(text=temiz_metin, parse_mode="html", link_preview=False)
             logger.info("✅ /uygula: kullanıcı verisi hiçbir arama yapılmadan kaydedildi (%s)",
                         mesaj.file.name)
+            panel.sonuc_yaz("MANUEL", mesaj.file.name, "Elle kaydedildi", time.monotonic() - baslangic_ts)
         except MessageNotModifiedError:
             pass
         except Exception:
@@ -431,6 +429,13 @@ async def islem_yap(
     # FloodWaitError: Telegram hız sınırına takıldık.
     # Toplu atışlarda çok sık düzenleme yapıldığında bu olur.
     # Kilit sayesinde düzenlemeler sırayla ve aralıklı yapılır.
+    kitap_gosterim = bilgi.get("baslik") or mesaj.file.name
+    if kaynak == "Tahmin":
+        kaynak_ozet = "Kaynak bulunamadı"
+    else:
+        ekler = [k["ad"] for k in (bilgi.get("ek_kaynaklar") or []) if k.get("ad") and k["ad"] != kaynak]
+        kaynak_ozet = f"{kaynak} + {', '.join(ekler)}" if ekler else (kaynak or "-")
+
     async with _kilidi_al():
         for _deneme in range(12):
             try:
@@ -438,6 +443,7 @@ async def islem_yap(
                 etiket = "BULUNDU" if kaynak != "Tahmin" else "TAHMİN"
                 logger.info("✅ %s: %s (%s)", etiket,
                             html.escape(bilgi.get("baslik") or ""), kaynak)
+                panel.sonuc_yaz(etiket, kitap_gosterim, kaynak_ozet, time.monotonic() - baslangic_ts)
                 # Sonraki düzenleme için minimum bekleme (hız sınırı önlemi)
                 await asyncio.sleep(6)
                 break
@@ -449,6 +455,7 @@ async def islem_yap(
                     # Bekleme süresini al
                     _bekleme = getattr(_exc, "seconds", None) or getattr(_exc, "capture", None) or 60
                     logger.warning("FloodWait: %d saniye bekleniyor...", _bekleme)
+                    panel.olay_yaz("BEKLE", "Telegram hız sınırı", f"{int(_bekleme)} sn bekleniyor")
                     await asyncio.sleep(int(_bekleme) + 5)
                     continue
                 if "MediaCaptionTooLong" in _exc_type and _limitler:
@@ -458,4 +465,5 @@ async def islem_yap(
                                               aciklama_limit=_lim)
                     continue
                 logger.warning("Mesaj düzenleme hatası", exc_info=True)
+                panel.olay_yaz("HATA", kitap_gosterim, _exc_type)
                 break

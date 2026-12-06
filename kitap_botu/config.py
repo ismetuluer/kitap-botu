@@ -30,7 +30,8 @@ env_yukle()
 from datetime import datetime
 BASLANGIC_ZAMANI = datetime.now()
 
-SURUM = "v9.3 (Modüler Yapı)"
+UYGULAMA_ADI = "MetaBot"
+SURUM = "v1.0"
 
 # ==============================================================================
 # Telegram API

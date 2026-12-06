@@ -1,12 +1,12 @@
 @echo off
 setlocal
-title Kitap Botu - EXE Derleyici
+title MetaBot - EXE Derleyici
 
 cd /d "%~dp0"
 
 echo.
 echo =============================================
-echo      Kitap Botu - EXE Derleme Araci
+echo      MetaBot - EXE Derleme Araci
 echo =============================================
 echo.
 
@@ -38,13 +38,13 @@ if %errorlevel% neq 0 (
 
 :: Yalnizca ornek .env sablonunu kopyala (ozel .env asla kopyalanmaz)
 if exist "kitap_botu\.env.example" (
-    copy "kitap_botu\.env.example" "dist\KitapBotu\.env.example" >nul
+    copy "kitap_botu\.env.example" "dist\MetaBot\.env.example" >nul
 )
 
 echo.
 echo [TAMAM] Derleme tamamlandi!
-echo [BILGI] dist\KitapBotu\ klasorunu istediginiz yere kopyalayabilirsiniz.
-echo [BILGI] KitapBotu.exe ilk acilista .env yoksa kurulum formunu otomatik acar.
+echo [BILGI] dist\MetaBot\ klasorunu istediginiz yere kopyalayabilirsiniz.
+echo [BILGI] MetaBot.exe ilk acilista .env yoksa kurulum formunu otomatik acar.
 echo.
 pause
 endlocal

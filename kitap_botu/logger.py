@@ -27,9 +27,9 @@ def _kur() -> logging.Logger:
         return root
     root.setLevel(logging.DEBUG)
 
-    # --- Konsol handler (INFO ve üzeri) ---
+    # --- Konsol handler (yalnızca ERROR ve üzeri; akış çıktısını panel.py yönetir) ---
     ch = logging.StreamHandler(sys.stdout)
-    ch.setLevel(logging.INFO)
+    ch.setLevel(logging.ERROR)
     ch.setFormatter(_FORMATTER)
     root.addHandler(ch)
 
