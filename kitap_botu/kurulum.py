@@ -110,16 +110,19 @@ def _mevcut_degerler(yol: Path) -> dict[str, str]:
 
 
 def _gui_form_ac(yol: Path) -> bool:
-    """Tkinter tabanli kurulum formunu acar. Kaydedildiyse True dondurur."""
+    """Tkinter tabanli sade kurulum formunu acar. Kaydedildiyse True dondurur."""
     import tkinter as tk
+    import webbrowser
     from tkinter import messagebox, ttk
 
     mevcut = _mevcut_degerler(yol)
     sonuc = {"kaydedildi": False}
 
     root = tk.Tk()
-    root.title("MetaBot - Ayar Kurulumu")
+    root.title("MetaBot - Kurulum")
     root.resizable(False, False)
+
+    ikon_yolu = None
     try:
         meipass = getattr(sys, "_MEIPASS", None)
         ikon_adaylar = [
@@ -128,60 +131,142 @@ def _gui_form_ac(yol: Path) -> bool:
         ]
         for aday in ikon_adaylar:
             if aday and aday.exists():
-                root.iconbitmap(str(aday))
+                ikon_yolu = str(aday)
+                root.iconbitmap(ikon_yolu)
                 break
     except Exception:
         pass
 
-    ana = ttk.Frame(root, padding=18)
+    ana = ttk.Frame(root, padding=20)
     ana.grid(row=0, column=0, sticky="nsew")
 
     ttk.Label(
         ana,
-        text="MetaBot - .env Kurulumu",
+        text="MetaBot Kurulumu",
         font=("Segoe UI", 13, "bold"),
-    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
 
-    ttk.Label(
-        ana,
-        text=f"Ayar dosyasi: {yol}",
-        font=("Segoe UI", 8),
-        foreground="#555555",
-    ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
+    def _yardim_ac(baslik: str, metin: str, url: str | None = None) -> None:
+        win = tk.Toplevel(root)
+        win.title(f"Yardım - {baslik}")
+        win.resizable(False, False)
+        win.transient(root)
+        win.grab_set()
+        if ikon_yolu:
+            try:
+                win.iconbitmap(ikon_yolu)
+            except Exception:
+                pass
+
+        cerceve = ttk.Frame(win, padding=16)
+        cerceve.grid(row=0, column=0, sticky="nsew")
+
+        ttk.Label(cerceve, text=baslik, font=("Segoe UI", 11, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+        ttk.Label(cerceve, text=metin, font=("Segoe UI", 9), justify="left", wraplength=380).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(0, 14)
+        )
+
+        alt = ttk.Frame(cerceve)
+        alt.grid(row=2, column=0, columnspan=2, sticky="e")
+        col = 0
+        if url:
+            ttk.Button(alt, text="Siteyi Aç", command=lambda: webbrowser.open(url)).grid(
+                row=0, column=col, padx=(0, 8)
+            )
+            col += 1
+        ttk.Button(alt, text="Kapat", command=win.destroy).grid(row=0, column=col)
+
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.update_idletasks()
+        x = root.winfo_x() + (root.winfo_width() - win.winfo_width()) // 2
+        y = root.winfo_y() + (root.winfo_height() - win.winfo_height()) // 2
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
 
     alanlar = [
-        ("TELEGRAM_API_ID", "Telegram API ID *", "my.telegram.org adresinden alinan sayi", False),
-        ("TELEGRAM_API_HASH", "Telegram API Hash *", "my.telegram.org adresinden alinan 32 karakterli anahtar", False),
-        ("HEDEF_KANALLAR", "Hedef Kanallar", "Virgulle ayrilmis kanal ID'leri, orn: -1001234567890,-1009876543210", False),
-        ("KANAL_ISIMLERI", "Kanal Isimleri (Istege bagli)", "ID:Ad biciminde, orn: -1001234567890:PDF Kanali", False),
-        ("BOT_ADMIN_ID", "Yonetici ID (Istege bagli)", "Telegram kullanici ID'niz (@userinfobot)", False),
+        (
+            "TELEGRAM_API_ID",
+            "Telegram API ID *",
+            "Nasıl alınır?\n"
+            "1. my.telegram.org adresine telefon numaranızla giriş yapın.\n"
+            "2. 'API development tools' bölümüne girip yeni bir uygulama oluşturun.\n"
+            "3. Ekrandaki 'App api_id' sayısını buraya yapıştırın.\n\n"
+            "Örnek:\n12345678",
+            "https://my.telegram.org/apps",
+        ),
+        (
+            "TELEGRAM_API_HASH",
+            "Telegram API Hash *",
+            "Nasıl alınır?\n"
+            "1. my.telegram.org > 'API development tools' sayfasını açın.\n"
+            "2. 'App api_hash' alanındaki 32 karakterli kodu kopyalayın.\n\n"
+            "Örnek:\na1b2c3d4e5f67890a1b2c3d4e5f67890",
+            "https://my.telegram.org/apps",
+        ),
+        (
+            "HEDEF_KANALLAR",
+            "Hedef Kanallar",
+            "MetaBot'un izleyeceği Telegram kanallarının ID numaralarıdır.\n\n"
+            "Nasıl bulunur?\n"
+            "1. Kanalınızdan bir mesajı @userinfobot veya @RawDataBot botuna iletin.\n"
+            "2. 'Forward from chat' altındaki -100 ile başlayan ID değerini alın.\n"
+            "3. Birden fazla kanal için aralarına virgül koyun.\n\n"
+            "Örnek:\n-1001234567890,-1009876543210",
+            None,
+        ),
+        (
+            "KANAL_ISIMLERI",
+            "Kanal İsimleri",
+            "İsteğe bağlıdır. Loglarda ve durum panelinde kanal ID yerine isim görünmesini sağlar.\n\n"
+            "Biçim: ID:Ad (birden fazla kanal için virgülle ayırın)\n\n"
+            "Örnek:\n-1001234567890:PDF Kanalı,-1009876543210:EPUB Kanalı",
+            None,
+        ),
+        (
+            "BOT_ADMIN_ID",
+            "Yönetici ID",
+            "İsteğe bağlıdır. /menu, /ayarlar gibi yönetici komutlarını kullanabilecek Telegram kullanıcı ID'niz.\n\n"
+            "Nasıl bulunur?\n"
+            "Telegram'da @userinfobot botuna /start yazın, gelen sayısal ID değerini girin.\n\n"
+            "Örnek:\n987654321",
+            None,
+        ),
     ]
 
     girdiler: dict[str, tk.StringVar] = {}
-    satir = 2
-    for anahtar, etiket, ipucu, gizli in alanlar:
-        ttk.Label(ana, text=etiket, font=("Segoe UI", 9, "bold")).grid(
-            row=satir, column=0, columnspan=2, sticky="w", pady=(6, 0)
+    satir = 1
+    for anahtar, etiket, rehber, url in alanlar:
+        baslik_satir = ttk.Frame(ana)
+        baslik_satir.grid(row=satir, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        baslik_satir.columnconfigure(0, weight=1)
+
+        ttk.Label(baslik_satir, text=etiket, font=("Segoe UI", 9, "bold")).grid(
+            row=0, column=0, sticky="w"
         )
+        ttk.Button(
+            baslik_satir,
+            text="?",
+            width=3,
+            command=lambda e=etiket.rstrip(" *"), r=rehber, u=url: _yardim_ac(e, r, u),
+        ).grid(row=0, column=1, sticky="e")
         satir += 1
+
         var = tk.StringVar(value=mevcut.get(anahtar, ""))
         girdiler[anahtar] = var
-        ent = ttk.Entry(ana, textvariable=var, width=54, show="*" if gizli else "")
-        ent.grid(row=satir, column=0, columnspan=2, sticky="ew", pady=(2, 0))
-        satir += 1
-        ttk.Label(ana, text=ipucu, font=("Segoe UI", 8), foreground="#666666").grid(
-            row=satir, column=0, columnspan=2, sticky="w", pady=(0, 4)
+        ttk.Entry(ana, textvariable=var, width=46).grid(
+            row=satir, column=0, columnspan=2, sticky="ew", pady=(0, 2)
         )
         satir += 1
 
     buton_frame = ttk.Frame(ana)
-    buton_frame.grid(row=satir, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    buton_frame.grid(row=satir, column=0, columnspan=2, sticky="e", pady=(16, 0))
 
     def kaydet():
         degerler = {k: v.get() for k, v in girdiler.items()}
         hata = _dogrula(degerler)
         if hata:
-            messagebox.showerror("Gecersiz Bilgi", hata, parent=root)
+            messagebox.showerror("Geçersiz Bilgi", hata, parent=root)
             return
         try:
             _env_yaz(yol, degerler)
@@ -189,13 +274,13 @@ def _gui_form_ac(yol: Path) -> bool:
             sonuc["kaydedildi"] = True
             root.destroy()
         except Exception as exc:
-            messagebox.showerror("Kayit Hatasi", f".env kaydedilemedi:\n{exc}", parent=root)
+            messagebox.showerror("Kayıt Hatası", f".env kaydedilemedi:\n{exc}", parent=root)
 
     def iptal():
         root.destroy()
 
-    ttk.Button(buton_frame, text="Iptal", command=iptal).grid(row=0, column=0, padx=(0, 8))
-    ttk.Button(buton_frame, text="Kaydet ve Baslat", command=kaydet).grid(row=0, column=1)
+    ttk.Button(buton_frame, text="İptal", command=iptal).grid(row=0, column=0, padx=(0, 8))
+    ttk.Button(buton_frame, text="Kaydet ve Başlat", command=kaydet).grid(row=0, column=1)
 
     root.bind("<Return>", lambda _e: kaydet())
     root.bind("<Escape>", lambda _e: iptal())
