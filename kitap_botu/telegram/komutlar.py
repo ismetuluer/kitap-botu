@@ -77,6 +77,7 @@ BOT_KOMUTLARI = [
     ("yardim",       "Tüm komutlar"),
     ("iptal",        "Aktif işlemi iptal et"),
     ("form",         "Kitap altına yazınca boş şablon gösterir (elle doldurma)"),
+    ("format",       "Kitap altına yazınca yapay zeka için hazır prompt üretir"),
     ("uygula",       "Formu elle doldurduktan sonra kitap altına yazın"),
 ]
 

@@ -23,6 +23,9 @@ logger = get_logger(__name__)
 # Bot kartının imzası — dinleyiciler.py ile senkron olmalı
 BOT_IMZALARI = ("👤", "📘", "💾")
 
+# Bu simgeyi içeren mesajlara MetaBot asla dokunmaz (elle / yapay zeka ile doldurulan kartlar)
+KILIT_SIMGESI = "🔒"
+
 # Toplu yüklemelerde aynı anda çok sayıda mesaj.edit() çağrısının FloodWait
 # tetiklemesini önlemek için düzenleme istekleri sıraya alınır.
 _duzenleme_kilidi: asyncio.Lock | None = None
@@ -200,6 +203,106 @@ def form_sablonu_olustur(dosya_turu: str, durum_bilgisi: str) -> str:
                                  durum_bilgisi=html.escape(durum_bilgisi))
 
 
+def ai_format_promptu_olustur(
+    yazar: str = "",
+    baslik: str = "",
+    dosya_turu: str = "EPUB",
+    durum_bilgisi: str = "Okundu",
+) -> str:
+    """
+    /format komutu için yapay zeka aracına kopyalanacak hazır prompt üretir.
+    Yazar ve kitap adı dosya adından otomatik doldurulur.
+    """
+    yazar_temiz = (yazar or "").strip()
+    baslik_temiz = (baslik or "").strip()
+    if yazar_temiz and baslik_temiz:
+        kitap_satiri = f"{yazar_temiz} - {baslik_temiz}"
+    elif baslik_temiz:
+        kitap_satiri = baslik_temiz
+    elif yazar_temiz:
+        kitap_satiri = yazar_temiz
+    else:
+        kitap_satiri = "[BURAYA KİTAP ADI VE YAZAR]"
+
+    return (
+        "Aşağıdaki kitap için Telegram bilgi kartı hazırla.\n"
+        "Sadece emin olduğun bilgileri yaz, bilmediğin satırları tamamen sil.\n"
+        "Açıklamayı Türkçe, akıcı ve spoiler vermeden yaz.\n"
+        "Türleri Türkçe ve # etiketiyle ver.\n"
+        "Çıktıda 'Kitap:' satırını yazma, doğrudan 👤 Yazar satırıyla başla ve bölümler arasındaki boş satırları koru.\n"
+        "Çıktıyı başka hiçbir yorum eklemeden, birebir aşağıdaki şablonda ver:\n\n"
+        f"Kitap: {kitap_satiri}\n\n"
+        f"👤 Yazar  {yazar_temiz}\n"
+        f"📘 Kitap  {baslik_temiz}\n"
+        "🔖 Seri  \n"
+        "🏷  Tür  \n"
+        "⭐ Puan  \n"
+        "🏢 Yayınevi  \n"
+        "🌐 Çevirmen  \n"
+        "🔤 Özgün Ad  \n"
+        "📅 Tarih  \n"
+        "📄 Sayfa  \n"
+        "🔢 ISBN  \n\n"
+        f"💾 {dosya_turu}  ·  ({durum_bilgisi})\n\n"
+        "📝 Açıklama\n"
+        "...\n\n"
+        f"{KILIT_SIMGESI} Manuel"
+    )
+
+
+def mesaj_bicimli_mi(mesaj) -> bool:
+    """Mesajın Telegram kalın/alıntı biçimlendirmesine zaten sahip olup olmadığını kontrol eder."""
+    entities = getattr(mesaj, "entities", None) or []
+    for ent in entities:
+        ad = type(ent).__name__
+        if ad in ("MessageEntityBlockquote", "MessageEntityBold"):
+            return True
+    return False
+
+
+def kilitli_kart_bicimlendir(text: str) -> str:
+    """
+    Yapay zekadan kopyalanıp yapıştırılan düz metin 🔒 kartını tek seferliğine
+    Telegram HTML biçimine çevirir:
+      - Başta kaldıysa 'Kitap: ...' satırını temizler.
+      - Bilinen alan başlıklarını <b>kalın</b> yapar.
+      - 📝 Açıklama gövdesini <blockquote expandable> içine alır.
+      - Bölümler arasında temiz boşluk bırakır ve 🔒 satırını korur.
+    """
+    temiz = (text or "").replace("\r\n", "\n").strip()
+    temiz = re.sub(r"^\s*Kitap\s*:[^\n]*\n+", "", temiz, flags=re.IGNORECASE)
+
+    # Açıklama bölümünü ayır (📝 Açıklama ... [🔒 satırı veya metin sonu])
+    m_acik = re.search(
+        r"(📝\s*Açıklama\s*\n)([\s\S]*?)(\n\s*" + re.escape(KILIT_SIMGESI) + r"[^\n]*$|$)",
+        temiz,
+    )
+
+    def _kalinla(parca_escaped: str) -> str:
+        etiket_deseni = (
+            r"(👤|📘|🔖|🏷 ?|⭐|🏢|🌐|🔤|📅|📄|🔢|📝)\s+"
+            r"(Yazar|Kitap|Seri|Tür|Puan|Yayınevi|Çevirmen|Özgün Ad|"
+            r"Tarih|Sayfa|ISBN|Açıklama)"
+        )
+        return re.sub(etiket_deseni, lambda m: f"{m.group(1)} <b>{m.group(2)}</b>", parca_escaped)
+
+    if m_acik:
+        ust_kisim = temiz[:m_acik.start()].strip()
+        ozet_kisim = m_acik.group(2).strip()
+
+        # 💾 satırından önce tek boş satır olsun
+        ust_kisim = re.sub(r"(?<!\n)\n(💾)", r"\n\n\1", ust_kisim)
+        ust_html = _kalinla(html.escape(ust_kisim))
+        ozet_html = html.escape(ozet_kisim) if ozet_kisim else "Açıklama yok."
+
+        return f"{ust_html}\n\n📝 <b>Açıklama</b>\n<blockquote expandable>{ozet_html}</blockquote>"
+
+    # Açıklama başlığı yoksa 🔒 satırını kaldır ve başlıkları kalınlaştır
+    temiz = re.sub(r"\n?\s*" + re.escape(KILIT_SIMGESI) + r"[^\n]*$", "", temiz).strip()
+    temiz = re.sub(r"(?<!\n)\n(💾)", r"\n\n\1", temiz)
+    return _kalinla(html.escape(temiz))
+
+
 def uygula_komutu_mu(text: str) -> bool:
     """Mesajda /uygula komutu var mı (form doldurma sonrası) kontrol eder."""
     return bool(re.search(r"(^|\s)/uygula(\s|$)", text or ""))
@@ -271,6 +374,48 @@ async def islem_yap(
     text = mesaj.text or ""
     dosya_turu    = "PDF" if dosya_adi.endswith(".pdf") else "EPUB"
     durum_bilgisi = durum_belirle(mesaj.file.name)
+
+    # ── /format ────────────────────────────────────────────────────────────
+    # Dosya adından yazar ve kitap adını otomatik çıkarıp yapay zeka aracına
+    # kopyalanabilir hazır promptu doğrudan kitabın altına yazar.
+    if re.search(r"(^|\s)/format(\s|$)", text):
+        basit = basit_bilgi_cikar(mesaj.file.name)
+        prompt_metni = ai_format_promptu_olustur(
+            yazar=basit.get("yazar") or "",
+            baslik=basit.get("baslik") or "",
+            dosya_turu=dosya_turu,
+            durum_bilgisi=durum_bilgisi,
+        )
+        try:
+            await mesaj.edit(text=prompt_metni, parse_mode=None, link_preview=False)
+            logger.info("📋 /format promptu yazıldı: %s", mesaj.file.name)
+            panel.sonuc_yaz("FORMAT", basit.get("baslik") or mesaj.file.name, "AI promptu hazırlandı", time.monotonic() - baslangic_ts)
+        except MessageNotModifiedError:
+            pass
+        except Exception:
+            logger.warning("/format promptu yazılırken hata", exc_info=True)
+        return
+
+    # ── Kilitli mesaj (🔒) ─────────────────────────────────────────────────
+    # Mesajda 🔒 varsa MetaBot hiçbir sitede arama yapmaz.
+    # Yalnızca yapay zekadan yeni yapıştırılmış düz metin bir kartsa (henüz
+    # kalın/katlanır biçimlendirme yoksa) tek seferliğine Telegram HTML
+    # biçimine çevirir; sonraki tüm düzenlemelerde tamamen atlar.
+    if KILIT_SIMGESI in text:
+        prompt_imzasi = "Aşağıdaki kitap için Telegram bilgi kartı hazırla"
+        if not mesaj_bicimli_mi(mesaj) and "📝" in text and prompt_imzasi not in text:
+            bicimli = kilitli_kart_bicimlendir(text)
+            try:
+                await mesaj.edit(text=bicimli, parse_mode="html", link_preview=False)
+                logger.info("🔒 Kilitli kart biçimlendirildi: %s", mesaj.file.name)
+                panel.sonuc_yaz("MANUEL", mesaj.file.name, "Biçimlendirildi 🔒", time.monotonic() - baslangic_ts)
+            except MessageNotModifiedError:
+                pass
+            except Exception:
+                logger.warning("Kilitli kart biçimlendirilirken hata", exc_info=True)
+        else:
+            logger.debug("🔒 Kilitli mesaj atlandı: %s", mesaj.file.name)
+        return
 
     # ── /form ──────────────────────────────────────────────────────────────
     # Kullanıcı boş bir şablon ister. Hiçbir arama/istatistik/önbellek

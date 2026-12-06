@@ -22,7 +22,7 @@ from kitap_botu.config import (
 )
 from kitap_botu.logger import get_logger
 from kitap_botu.telegram.client import client
-from kitap_botu.telegram.islemci import islem_yap
+from kitap_botu.telegram.islemci import islem_yap, KILIT_SIMGESI, mesaj_bicimli_mi
 
 logger = get_logger(__name__)
 
@@ -58,13 +58,23 @@ async def yeni_mesaj_handler(event):
 @client.on(events.MessageEdited(chats=HEDEF_KANALLAR))
 async def duzenleme_handler(event):
     text = event.message.text or ""
+    # /format komutu kilitli mesajlarda bile yeniden prompt üretmek için çalışır.
+    format_istegi = bool(re.search(r"(^|\s)/format(\s|$)", text))
+    # 🔒 simgesi varsa MetaBot asla arama yapmaz.
+    # Yalnızca henüz düz metin olan yeni yapıştırılmış kartı tek sefer
+    # biçimlendirmek için islem_yap'a geçirir; zaten biçimli ise atlar.
+    if KILIT_SIMGESI in text and not format_istegi:
+        if mesaj_bicimli_mi(event.message) or "📝" not in text or "Aşağıdaki kitap için Telegram bilgi kartı hazırla" in text:
+            return
+        await islem_yap(event.message, zorla_guncelle=False)
+        return
     # DÜZELTİLDİ: /form şablonu bot imzası emojilerini (👤📘💾) zaten
     # içerdiği için, kullanıcı formu doldurup /uygula eklediğinde
     # _bot_imzasi_mi() True dönüyordu ve link de yoksa aşağıdaki kısayol
     # islem_yap'ı hiç çağırmadan return ediyordu — yani /uygula komutu
-    # asla işlenemiyordu. /form veya /uygula içeren düzenlemeler bu
-    # kısayoldan HER ZAMAN muaftır.
-    ozel_komut_var = bool(re.search(r"(^|\s)/(form|uygula)(\s|$)", text))
+    # asla işlenemiyordu. /form, /format veya /uygula içeren düzenlemeler
+    # bu kısayoldan HER ZAMAN muaftır.
+    ozel_komut_var = format_istegi or bool(re.search(r"(^|\s)/(form|uygula)(\s|$)", text))
     if _bot_imzasi_mi(text) and "http" not in text and not ozel_komut_var:
         return
     durum.guncelle(islem_tipi="Canlı Mod (Düzenleme)")
@@ -137,6 +147,8 @@ async def _gecmis_taramasi(zorla_modu: bool) -> None:
                 if son_id and mesaj.id >= son_id:
                     continue
                 if not mesaj.file:
+                    continue
+                if mesaj.text and KILIT_SIMGESI in mesaj.text:
                     continue
                 if not zorla_modu and mesaj.text and _bot_imzasi_mi(mesaj.text):
                     continue
