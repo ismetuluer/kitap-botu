@@ -68,7 +68,9 @@ BOT_KOMUTLARI = [
     ("ayarlar",      "Bot ayarları"),
     ("kaynaklar",    "Kaynak yönetimi"),
     ("kanallar",     "Kanal ekleme/çıkarma"),
-    ("tarama",       "Geçmiş / zorla tarama"),
+    ("tarama",       "Geçmiş / eksik kart tarama"),
+    ("eksik_tara",   "Boş veya açıklamasız kartları geriye tara"),
+    ("tarama_durdur","Aktif taramayı durdur"),
     ("saglik",       "Scraper sağlık"),
     ("kaynak_ekle",  "Yeni kaynak ekle (sihirbaz)"),
     ("tur_ekle",     "Yeni tür çevirisi ekle"),
@@ -355,11 +357,60 @@ async def tarama_handler(event):
         f"<b>1</b> — Geçmiş Tarama: {_bool_emoji(gecmis)}\n"
         f"<b>2</b> — Zorla Güncelleme: {_bool_emoji(zorla)}\n"
         f"<b>3</b> — Mesaj Limiti: <code>{limit}</code>\n"
-        f"<b>4</b> — Taramayı şimdi başlat\n\n"
+        f"<b>4</b> — Genel taramayı başlat\n"
+        f"<b>5</b> — Eksik kartları geriye doğru tara\n"
+        f"<b>6</b> — Aktif taramayı durdur\n"
+        f"<b>7</b> — Eksik tarama yerini sıfırla\n\n"
         f"<i>Değiştirmek için numarasını yazın.</i>\n/iptal ile çık."
     )
     _BEKLE[event.sender_id] = "tarama_secim"
     await _yaz(event, msg)
+
+
+async def _eksik_tarama_baslat(event, sifirla: bool = False) -> None:
+    from kitap_botu.telegram.dinleyiciler import (
+        eksik_tarama_gorevi, eksik_tarama_sifirla, tarama_calisiyor_mu,
+    )
+    if tarama_calisiyor_mu():
+        await _yaz(event, "⏳ Zaten çalışan bir tarama var. Önce /tarama_durdur ile durdurun.")
+        return
+    if sifirla:
+        eksik_tarama_sifirla()
+
+    chat = await event.get_input_chat()
+
+    async def _bitti_bildir(ozet: dict) -> None:
+        durum_str = "durduruldu" if ozet.get("durduruldu") else "tamamlandı"
+        await client.send_message(
+            chat,
+            f"📡 <b>Eksik kart taraması {durum_str}</b>\n\n"
+            f"Kontrol edilen: <code>{ozet['kontrol']}</code>\n"
+            f"Eksik bulunan: <code>{ozet['eksik']}</code>\n"
+            f"Güncellenen: <code>{ozet['guncellenen']}</code>",
+            parse_mode="html",
+            link_preview=False,
+        )
+
+    asyncio.create_task(eksik_tarama_gorevi(bildirim_callback=_bitti_bildir))
+    not_str = " (kaldığı yer sıfırlandı)" if sifirla else ""
+    await _yaz(event, f"📡 Eksik kart taraması geriye doğru başlatıldı{not_str}. Durdurmak için /tarama_durdur yazın.")
+
+
+@client.on(events.NewMessage(pattern=r"^/eksik_tara(?:\s+(sifirla|sıfırla))?$"))
+async def eksik_tara_handler(event):
+    if _admin_kontrol(event): return
+    sifirla = bool(event.pattern_match.group(1))
+    await _eksik_tarama_baslat(event, sifirla=sifirla)
+
+
+@client.on(events.NewMessage(pattern=r"^/tarama_durdur$"))
+async def tarama_durdur_handler(event):
+    if _admin_kontrol(event): return
+    from kitap_botu.telegram.dinleyiciler import taramayi_durdur
+    if taramayi_durdur():
+        await _yaz(event, "🛑 Tarama durdurma isteği alındı, mevcut kitap bitince duracak.")
+    else:
+        await _yaz(event, "ℹ️ Şu an çalışan bir tarama yok.")
 
 
 # ===========================================================================
@@ -602,6 +653,18 @@ async def ozel_mesaj_handler(event):
             else:
                 asyncio.create_task(gecmis_taramasi_gorevi(ayarlar.al("zorla_guncelleme")))
                 await _yaz(event, "📡 Geçmiş taraması arka planda başlatıldı.")
+        elif text == "5":
+            await _eksik_tarama_baslat(event, sifirla=False)
+        elif text == "6":
+            from kitap_botu.telegram.dinleyiciler import taramayi_durdur
+            if taramayi_durdur():
+                await _yaz(event, "🛑 Tarama durdurma isteği alındı.")
+            else:
+                await _yaz(event, "ℹ️ Şu an çalışan bir tarama yok.")
+        elif text == "7":
+            from kitap_botu.telegram.dinleyiciler import eksik_tarama_sifirla
+            eksik_tarama_sifirla()
+            await _yaz(event, "✅ Eksik tarama kaldığı yer sıfırlandı. Yeniden en güncel mesajdan başlayacak.")
         else:
             await _yaz(event, "❌ Geçersiz seçim.")
         return

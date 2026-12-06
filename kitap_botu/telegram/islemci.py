@@ -363,12 +363,13 @@ async def islem_yap(
     mesaj,
     zorla_guncelle: bool = False,
     sadece_dosya_adi: bool = False,
-) -> None:
+    bos_ise_atla: bool = False,
+) -> bool:
     if not mesaj.file or not mesaj.file.name:
-        return
+        return False
     dosya_adi = mesaj.file.name.lower()
     if not (dosya_adi.endswith(".pdf") or dosya_adi.endswith(".epub")):
-        return
+        return False
 
     baslangic_ts = time.monotonic()
     text = mesaj.text or ""
@@ -555,6 +556,9 @@ async def islem_yap(
 
     if not bilgi:
         durum.arttir("bulunamayan")
+        if bos_ise_atla and bot_imzasi:
+            logger.info("Eksik tarama: hâlâ bulunamadı, mevcut kart korundu (%s)", mesaj.file.name)
+            return False
         basit  = basit_bilgi_cikar(mesaj.file.name)
         bilgi  = veri_kalibi()
         bilgi["baslik"]   = basit["baslik"]
@@ -581,10 +585,12 @@ async def islem_yap(
         ekler = [k["ad"] for k in (bilgi.get("ek_kaynaklar") or []) if k.get("ad") and k["ad"] != kaynak]
         kaynak_ozet = f"{kaynak} + {', '.join(ekler)}" if ekler else (kaynak or "-")
 
+    duzenlendi = False
     async with _kilidi_al():
         for _deneme in range(12):
             try:
                 await mesaj.edit(text=metin_msg, parse_mode="html", link_preview=False)
+                duzenlendi = True
                 etiket = "BULUNDU" if kaynak != "Tahmin" else "TAHMİN"
                 logger.info("✅ %s: %s (%s)", etiket,
                             html.escape(bilgi.get("baslik") or ""), kaynak)
@@ -612,3 +618,4 @@ async def islem_yap(
                 logger.warning("Mesaj düzenleme hatası", exc_info=True)
                 panel.olay_yaz("HATA", kitap_gosterim, _exc_type)
                 break
+    return duzenlendi

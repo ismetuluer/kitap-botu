@@ -14,9 +14,11 @@ import os
 import re
 
 from telethon import events
+from telethon.tl import types
 
 from kitap_botu import ayarlar
 from kitap_botu import durum
+from kitap_botu import panel
 from kitap_botu.config import (
     HEDEF_KANALLAR, GECMIS_TARAMA_LIMIT, GECMIS_DURUM_DOSYA, KANAL_ISIMLERI,
 )
@@ -26,9 +28,16 @@ from kitap_botu.telegram.islemci import islem_yap, KILIT_SIMGESI, mesaj_bicimli_
 
 logger = get_logger(__name__)
 
+EKSIK_DURUM_DOSYA = "eksik_tarama_durum.json"
+
 # Bot kartının imzası — burada tanımlanır, tüm kontroller buraya bakar
 # islemci.py'deki _kart_olustur ile senkron olmalı
 BOT_IMZALARI = ("👤", "📘", "💾")
+
+_EKSIK_ACIKLAMA_ISARETLERI = (
+    "açıklama bulunamadı",
+    "açıklama yok",
+)
 
 
 def _kanal_adi_bul(chat_id) -> str:
@@ -42,6 +51,23 @@ def _kanal_adi_bul(chat_id) -> str:
 def _bot_imzasi_mi(text: str) -> bool:
     """Mesajın bot tarafından yazılmış bir kart olup olmadığını kontrol eder."""
     return any(imza in text for imza in BOT_IMZALARI)
+
+
+def eksik_kart_mi(text: str | None) -> bool:
+    """
+    Mesajın kartı boşsa, bot kartı hiç oluşmamışsa veya
+    'Açıklama bulunamadı.' / 'Açıklama yok.' içeriyorsa True döner.
+    🔒 kilitli kartlar asla eksik sayılmaz.
+    """
+    metin = (text or "").strip()
+    if not metin:
+        return True
+    if KILIT_SIMGESI in metin:
+        return False
+    if not _bot_imzasi_mi(metin):
+        return True
+    kucuk = metin.lower()
+    return any(isaret in kucuk for isaret in _EKSIK_ACIKLAMA_ISARETLERI)
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +131,43 @@ def _durum_kaydet(d: dict) -> None:
 
 
 _tarama_calisiyor = False
+_tarama_durdur    = False
+
+
+def taramayi_durdur() -> bool:
+    """Çalışan geçmiş veya eksik kart taramasını güvenle durdurur."""
+    global _tarama_durdur
+    if not _tarama_calisiyor:
+        return False
+    _tarama_durdur = True
+    return True
+
+
+def eksik_tarama_sifirla() -> None:
+    """Eksik kart taraması kaldığı yer bilgisini sıfırlar."""
+    try:
+        if os.path.exists(EKSIK_DURUM_DOSYA):
+            os.remove(EKSIK_DURUM_DOSYA)
+    except Exception:
+        logger.warning("Eksik tarama durum dosyası silinemedi", exc_info=True)
+
+
+def _eksik_durum_yukle() -> dict:
+    try:
+        if os.path.exists(EKSIK_DURUM_DOSYA):
+            with open(EKSIK_DURUM_DOSYA, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        logger.warning("Eksik tarama durum dosyası okunamadı", exc_info=True)
+    return {}
+
+
+def _eksik_durum_kaydet(d: dict) -> None:
+    try:
+        with open(EKSIK_DURUM_DOSYA, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:
+        logger.warning("Eksik tarama durumu kaydedilemedi", exc_info=True)
 
 
 async def gecmis_taramasi_gorevi(zorla_modu: bool = False) -> None:
@@ -114,19 +177,137 @@ async def gecmis_taramasi_gorevi(zorla_modu: bool = False) -> None:
     # (iki kat site isteği, iki kat Telegram düzenlemesi, hızlı dolan
     # API kotaları, FloodWait) ve ortak durum dosyasını birbirine karşı
     # yazıyordu. Aynı anda yalnızca bir tarama çalışır.
-    global _tarama_calisiyor
+    global _tarama_calisiyor, _tarama_durdur
     if _tarama_calisiyor:
         logger.warning("Geçmiş taraması zaten çalışıyor — ikinci tarama başlatılmadı.")
         return
     _tarama_calisiyor = True
+    _tarama_durdur = False
     try:
         await _gecmis_taramasi(zorla_modu)
     finally:
         _tarama_calisiyor = False
+        _tarama_durdur = False
+
+
+async def eksik_tarama_gorevi(bildirim_callback=None) -> None:
+    """
+    Kanalları yeniden eskiye doğru tarayarak yalnızca boş veya
+    'Açıklama bulunamadı.' içeren kitap kartlarını yeniden arar.
+    Dolu kartlara ve 🔒 kilitli kartlara dokunmaz.
+    """
+    global _tarama_calisiyor, _tarama_durdur
+    if _tarama_calisiyor:
+        logger.warning("Zaten aktif bir tarama var — eksik kart taraması başlatılmadı.")
+        return
+    _tarama_calisiyor = True
+    _tarama_durdur = False
+    try:
+        ozet = await _eksik_tarama()
+        if bildirim_callback:
+            try:
+                await bildirim_callback(ozet)
+            except Exception:
+                logger.debug("Eksik tarama bildirim hatası", exc_info=True)
+    finally:
+        _tarama_calisiyor = False
+        _tarama_durdur = False
 
 
 def tarama_calisiyor_mu() -> bool:
     return _tarama_calisiyor
+
+
+async def _eksik_tarama() -> dict:
+    """
+    Telegram'ın sunucu tarafı arama indeksini kullanarak (messages.Search)
+    yüzbinlerce mesajı tek tek çekmeden YALNIZCA 'Açıklama bulunamadı' ve
+    'Açıklama yok' içeren belge mesajlarını doğrudan çeker ve yeniden arar.
+    """
+    logger.info("Hızlı eksik kart taraması başlıyor (sunucu araması)...")
+    durum.guncelle(islem_tipi="Eksik Kart Taraması")
+    panel.olay_yaz("TARAMA", "Hızlı eksik kart araması", f"{len(HEDEF_KANALLAR)} kanal")
+    await asyncio.sleep(1)
+
+    tarama_durum = _eksik_durum_yukle()
+    limit = ayarlar.al("tarama_limiti") or GECMIS_TARAMA_LIMIT
+    eksik_bulunan = 0
+    guncellenen = 0
+    durduruldu = False
+    arama_ifadeleri = ("Açıklama bulunamadı", "Açıklama yok")
+
+    for kanal_id in HEDEF_KANALLAR:
+        if _tarama_durdur:
+            durduruldu = True
+            break
+        kanal_adi = _kanal_adi_bul(kanal_id)
+        gorulen_idler: set[int] = set()
+
+        for ifade in arama_ifadeleri:
+            if _tarama_durdur:
+                durduruldu = True
+                break
+            durum_anahtar = f"{kanal_id}:{ifade}"
+            son_id = tarama_durum.get(durum_anahtar) or 0
+            logger.info("Sunucu araması: %s | '%s' (offset_id=%s)", kanal_adi, ifade, son_id)
+
+            try:
+                async for mesaj in client.iter_messages(
+                    kanal_id,
+                    limit=limit,
+                    search=ifade,
+                    filter=types.InputMessagesFilterDocument(),
+                    offset_id=son_id,
+                ):
+                    if _tarama_durdur:
+                        durduruldu = True
+                        break
+                    if mesaj.id in gorulen_idler:
+                        continue
+                    gorulen_idler.add(mesaj.id)
+
+                    tarama_durum[durum_anahtar] = mesaj.id
+                    _eksik_durum_kaydet(tarama_durum)
+
+                    if not mesaj.file or not mesaj.file.name:
+                        continue
+                    ad_kucuk = mesaj.file.name.lower()
+                    if not (ad_kucuk.endswith(".pdf") or ad_kucuk.endswith(".epub")):
+                        continue
+                    if not eksik_kart_mi(mesaj.text):
+                        continue
+
+                    eksik_bulunan += 1
+                    basarili = await islem_yap(
+                        mesaj,
+                        zorla_guncelle=True,
+                        sadece_dosya_adi=True,
+                        bos_ise_atla=True,
+                    )
+                    if basarili:
+                        guncellenen += 1
+                    await asyncio.sleep(1)
+
+            except Exception:
+                logger.exception("Eksik kart sunucu araması hatası: %s (%s)", kanal_adi, ifade)
+
+    durum_metni = "Durduruldu" if durduruldu else "Tamamlandı"
+    logger.info(
+        "Hızlı eksik kart taraması %s — eksik: %d, güncellenen: %d",
+        durum_metni, eksik_bulunan, guncellenen,
+    )
+    panel.olay_yaz(
+        "TARAMA",
+        f"Eksik tarama {durum_metni.lower()}",
+        f"{guncellenen}/{eksik_bulunan} kart güncellendi",
+    )
+    durum.guncelle(islem_tipi="Canlı Bekleme Modu")
+    return {
+        "kontrol": eksik_bulunan,
+        "eksik": eksik_bulunan,
+        "guncellenen": guncellenen,
+        "durduruldu": durduruldu,
+    }
 
 
 async def _gecmis_taramasi(zorla_modu: bool) -> None:
@@ -144,6 +325,8 @@ async def _gecmis_taramasi(zorla_modu: bool) -> None:
 
         try:
             async for mesaj in client.iter_messages(kanal_id, limit=limit):
+                if _tarama_durdur:
+                    break
                 if son_id and mesaj.id >= son_id:
                     continue
                 if not mesaj.file:
