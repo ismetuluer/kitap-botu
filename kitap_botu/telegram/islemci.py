@@ -229,6 +229,8 @@ def ai_format_promptu_olustur(
         "Sadece emin olduğun bilgileri yaz, bilmediğin satırları tamamen sil.\n"
         "Açıklamayı Türkçe, akıcı ve spoiler vermeden yaz.\n"
         "Türleri Türkçe ve # etiketiyle ver.\n"
+        "Bilgi kartındaki hiçbir alana (yazar, kitap, yayınevi, açıklama vb.) link, URL, hyperlink veya [1] gibi köşeli parantezli atıf ekleme.\n"
+        "Yararlandığın kaynakları yalnızca en alttaki 🔗 Kaynak: satırında virgülle ayırarak yaz (örn. 🔗 Kaynak: Kitapyurdu, Goodreads).\n"
         "Çıktıda 'Kitap:' satırını yazma, doğrudan 👤 Yazar satırıyla başla ve bölümler arasındaki boş satırları koru.\n"
         "Çıktıyı başka hiçbir yorum eklemeden, birebir aşağıdaki şablonda ver:\n\n"
         f"Kitap: {kitap_satiri}\n\n"
@@ -246,6 +248,7 @@ def ai_format_promptu_olustur(
         f"💾 {dosya_turu}  ·  ({durum_bilgisi})\n\n"
         "📝 Açıklama\n"
         "...\n\n"
+        "🔗 Kaynak: \n\n"
         f"{KILIT_SIMGESI} Manuel"
     )
 
@@ -260,23 +263,86 @@ def mesaj_bicimli_mi(mesaj) -> bool:
     return False
 
 
+def _ic_linkleri_temizle(metin: str) -> str:
+    """Kart gövdesinde yapay zekanın eklediği istenmeyen link ve atıfları temizler."""
+    # 1. Parantez içi markdown atıfları: ([kitapyurdu.com](https://...))
+    s = re.sub(r"\s*\(\s*\[[^\]]+\]\(https?://[^)]+\)\s*\)", "", metin)
+    # 2. Satır içi markdown link: [Metin](https://...) -> Metin
+    #    (Düz (https://...) temizliğinden ÖNCE çalışmalı, aksi hâlde [Metin] köşeli parantezli kalır.)
+    s = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", s)
+    # 3. Parantez içi düz URL: (https://...)
+    s = re.sub(r"\s*\(\s*https?://[^)]+\s*\)", "", s)
+    # 4. Köşeli parantezli sayısal atıflar: [1], [2, 3], [1][2]
+    s = re.sub(r"\s*\[\d+(?:\s*[,–-]\s*\d+)*\]", "", s)
+    # 5. Çıplak URL'ler
+    s = re.sub(r"\s*https?://[^\s)\]>]+", "", s)
+    # 6. Noktalama öncesi oluşan fazla boşlukları düzelt
+    s = re.sub(r"[ \t]+([.,;:!?])", r"\1", s)
+    return s
+
+
+def _kaynak_satirini_bicimlendir(ham_satir: str) -> str:
+    """🔗 Kaynak: satırını otomatik kartlarla aynı Telegram HTML biçimine çevirir."""
+    govde = re.sub(r"^\s*🔗?\s*Kaynak\s*:\s*", "", ham_satir or "", flags=re.IGNORECASE).strip()
+    if not govde or govde in ("...", "-"):
+        return ""
+    ogeler = []
+    for parca in govde.split(","):
+        p = parca.strip()
+        if not p:
+            continue
+        # [Ad](https://...)
+        m_md = re.match(r"^\[([^\]]+)\]\((https?://[^)]+)\)$", p)
+        if m_md:
+            ad, url = m_md.group(1).strip(), m_md.group(2).strip()
+            ogeler.append(f'<a href="{html.escape(url)}">{html.escape(ad)}</a>')
+            continue
+        # Ad (https://...)
+        m_par = re.match(r"^(.+?)\s*\((https?://[^)]+)\)$", p)
+        if m_par:
+            ad, url = m_par.group(1).strip(), m_par.group(2).strip()
+            ogeler.append(f'<a href="{html.escape(url)}">{html.escape(ad)}</a>')
+            continue
+        # Çıplak URL
+        if re.match(r"^https?://\S+$", p):
+            ad = _kaynak_label(p) or p
+            ogeler.append(f'<a href="{html.escape(p)}">{html.escape(ad)}</a>')
+            continue
+        # Düz kaynak adı (sayısal atıf varsa temizle)
+        ad = re.sub(r"\s*\[\d+\]", "", p).strip()
+        if ad:
+            ogeler.append(html.escape(ad))
+    return ("\n\n🔗 Kaynak: " + ", ".join(ogeler)) if ogeler else ""
+
+
 def kilitli_kart_bicimlendir(text: str) -> str:
     """
     Yapay zekadan kopyalanıp yapıştırılan düz metin 🔒 kartını tek seferliğine
     Telegram HTML biçimine çevirir:
       - Başta kaldıysa 'Kitap: ...' satırını temizler.
+      - Gövdedeki istenmeyen link, URL ve [1] atıflarını temizler.
       - Bilinen alan başlıklarını <b>kalın</b> yapar.
       - 📝 Açıklama gövdesini <blockquote expandable> içine alır.
-      - Bölümler arasında temiz boşluk bırakır ve 🔒 satırını korur.
+      - Varsa 🔗 Kaynak: satırını otomatik kart formatında en alta koyar.
+      - 🔒 satırını kaldırır.
     """
     temiz = (text or "").replace("\r\n", "\n").strip()
     temiz = re.sub(r"^\s*Kitap\s*:[^\n]*\n+", "", temiz, flags=re.IGNORECASE)
+    # 🔒 satırını en başta temizle
+    temiz = re.sub(r"\n?\s*" + re.escape(KILIT_SIMGESI) + r"[^\n]*$", "", temiz).strip()
 
-    # Açıklama bölümünü ayır (📝 Açıklama ... [🔒 satırı veya metin sonu])
-    m_acik = re.search(
-        r"(📝\s*Açıklama\s*\n)([\s\S]*?)(\n\s*" + re.escape(KILIT_SIMGESI) + r"[^\n]*$|$)",
-        temiz,
-    )
+    # En alttaki 🔗 Kaynak: satırını ayır
+    kaynak_html = ""
+    m_kaynak = re.search(r"\n?\s*🔗\s*Kaynak\s*:[^\n]*$", temiz, flags=re.IGNORECASE)
+    if m_kaynak:
+        kaynak_html = _kaynak_satirini_bicimlendir(m_kaynak.group(0))
+        temiz = temiz[:m_kaynak.start()].strip()
+
+    # Gövdedeki istenmeyen link ve atıfları temizle
+    temiz = _ic_linkleri_temizle(temiz)
+
+    # Yapay zeka alanları tek satırda yapıştırdıysa her alan emojisinden önce satır başı ekle
+    temiz = re.sub(r"(?<!\n)(📘|🔖|🏷|⭐|🏢|🌐|🔤|📅|📄|🔢)", r"\n\1", temiz)
 
     def _kalinla(parca_escaped: str) -> str:
         etiket_deseni = (
@@ -286,21 +352,19 @@ def kilitli_kart_bicimlendir(text: str) -> str:
         )
         return re.sub(etiket_deseni, lambda m: f"{m.group(1)} <b>{m.group(2)}</b>", parca_escaped)
 
+    m_acik = re.search(r"(📝\s*Açıklama[ \t]*\n?)([\s\S]*)$", temiz)
     if m_acik:
         ust_kisim = temiz[:m_acik.start()].strip()
         ozet_kisim = m_acik.group(2).strip()
 
-        # 💾 satırından önce tek boş satır olsun
         ust_kisim = re.sub(r"(?<!\n)\n(💾)", r"\n\n\1", ust_kisim)
         ust_html = _kalinla(html.escape(ust_kisim))
         ozet_html = html.escape(ozet_kisim) if ozet_kisim else "Açıklama yok."
 
-        return f"{ust_html}\n\n📝 <b>Açıklama</b>\n<blockquote expandable>{ozet_html}</blockquote>"
+        return f"{ust_html}\n\n📝 <b>Açıklama</b>\n<blockquote expandable>{ozet_html}</blockquote>{kaynak_html}"
 
-    # Açıklama başlığı yoksa 🔒 satırını kaldır ve başlıkları kalınlaştır
-    temiz = re.sub(r"\n?\s*" + re.escape(KILIT_SIMGESI) + r"[^\n]*$", "", temiz).strip()
     temiz = re.sub(r"(?<!\n)\n(💾)", r"\n\n\1", temiz)
-    return _kalinla(html.escape(temiz))
+    return _kalinla(html.escape(temiz)) + kaynak_html
 
 
 def uygula_komutu_mu(text: str) -> bool:
