@@ -71,6 +71,7 @@ BOT_KOMUTLARI = [
     ("tarama",       "Geçmiş / eksik kart tarama"),
     ("eksik_tara",   "Boş veya açıklamasız kartları geriye tara"),
     ("tarama_durdur","Aktif taramayı durdur"),
+    ("csv",          "Kitap kartı arşivini CSV olarak dışa aktar"),
     ("saglik",       "Scraper sağlık"),
     ("kaynak_ekle",  "Yeni kaynak ekle (sihirbaz)"),
     ("tur_ekle",     "Yeni tür çevirisi ekle"),
@@ -146,6 +147,7 @@ Bir komut seçin veya doğrudan yazın:
   /kaynaklar — Kaynak aktif/pasif
   /kanallar — Kanal yönetimi
   /tarama — Geçmiş / zorla tarama
+  /csv — Arşivi CSV olarak dışa aktar
   /logtemizle — Log sıfırla
 
 <b>➕ Sihirbazlar</b>
@@ -414,6 +416,109 @@ async def tarama_durdur_handler(event):
 
 
 # ===========================================================================
+# CSV DIŞA AKTARIM
+# ===========================================================================
+
+async def _csv_aktar_baslat(event, arg: str) -> None:
+    from kitap_botu.telegram.csv_aktarim import (
+        kanallardan_csv_aktar, tarih_araligi_coz,
+    )
+    try:
+        baslangic, bitis, etiket = tarih_araligi_coz(arg)
+    except ValueError as e:
+        await _yaz(
+            event,
+            f"❌ {e}\n\n"
+            f"<i>Örnekler:</i>\n"
+            f"<code>/csv tumu</code>\n"
+            f"<code>/csv son 7</code>\n"
+            f"<code>/csv 01.12.2026 - 13.12.2026</code>",
+        )
+        return
+
+    kanallar = list(HEDEF_KANALLAR)
+    if not kanallar:
+        await _yaz(event, "❌ Tanımlı hedef kanal bulunamadı.")
+        return
+
+    chat = await event.get_input_chat()
+    await _yaz(event, f"⏳ <b>CSV hazırlanıyor...</b>\nAralık: <code>{etiket}</code>")
+
+    async def _calistir() -> None:
+        dosya_yolu = None
+        try:
+            dosya_yolu, ozet = await kanallardan_csv_aktar(
+                client=client,
+                kanallar=kanallar,
+                kanal_adi_fn=_kanal_adi,
+                baslangic=baslangic,
+                bitis=bitis,
+            )
+            if ozet["toplam"] == 0:
+                await client.send_message(
+                    chat,
+                    f"ℹ️ Seçilen aralıkta kitap dosyası bulunamadı.\n"
+                    f"Aralık: <code>{etiket}</code>",
+                    parse_mode="html",
+                    link_preview=False,
+                )
+                return
+
+            ozet_metin = (
+                f"📥 <b>Kitap Kartı Arşivi (CSV)</b>\n\n"
+                f"📅 Aralık: <code>{etiket}</code>\n"
+                f"📢 Kanal: <code>{ozet['kanal_sayisi']}</code>\n"
+                f"📚 Toplam: <code>{ozet['toplam']}</code>\n"
+                f"✅ Dolu: <code>{ozet['dolu']}</code>  ·  "
+                f"⚠️ Açıklamasız: <code>{ozet['aciklamasiz']}</code>  ·  "
+                f"⏳ İşlenmemiş: <code>{ozet['islenmemis']}</code>"
+            )
+            await client.send_file(
+                chat,
+                dosya_yolu,
+                caption=ozet_metin,
+                parse_mode="html",
+            )
+        except Exception:
+            logger.exception("CSV dışa aktarma hatası")
+            await client.send_message(
+                chat,
+                "❌ CSV dosyası oluşturulurken bir hata oluştu.",
+                parse_mode="html",
+            )
+        finally:
+            if dosya_yolu and os.path.exists(dosya_yolu):
+                try:
+                    os.remove(dosya_yolu)
+                except OSError:
+                    pass
+
+    asyncio.create_task(_calistir())
+
+
+@client.on(events.NewMessage(pattern=r"^/csv(?:\s+(.+))?$"))
+async def csv_handler(event):
+    if _admin_kontrol(event): return
+    arg = (event.pattern_match.group(1) or "").strip()
+    if arg:
+        await _csv_aktar_baslat(event, arg)
+        return
+
+    _BEKLE[event.sender_id] = "csv_secim"
+    await _yaz(
+        event,
+        "📥 <b>CSV Dışa Aktarma</b>\n\n"
+        "<b>1</b> — Bugün\n"
+        "<b>2</b> — Son 7 gün\n"
+        "<b>3</b> — Son 30 gün\n"
+        "<b>4</b> — Bu ay\n"
+        "<b>5</b> — Özel tarih aralığı gir\n"
+        "<b>6</b> — Tüm arşiv\n\n"
+        "<i>Seçiminizi yazın veya /iptal ile çıkın.</i>",
+    )
+
+
+# ===========================================================================
 # SİHİRBAZLAR — Kaynak Ekle / Tür Ekle / Kanal Ekle
 # ===========================================================================
 
@@ -679,6 +784,47 @@ async def ozel_mesaj_handler(event):
             await _yaz(event, "❌ Sayı girin.")
         return
 
+    # CSV menüsü seçimi
+    if anahtar == "csv_secim":
+        _BEKLE.pop(uid)
+        secim_map = {
+            "1": "bugun",
+            "2": "son 7",
+            "3": "son 30",
+            "4": "bu_ay",
+            "6": "tumu",
+        }
+        if text == "5":
+            _BEKLE[uid] = "csv_tarih"
+            await _yaz(
+                event,
+                "📅 <b>Özel Tarih Aralığı</b>\n\n"
+                "Başlangıç ve bitiş tarihini yazın.\n"
+                "<i>Örnekler:</i>\n"
+                "<code>01.12.2026 - 13.12.2026</code>\n"
+                "<code>2026-12-01 2026-12-13</code>\n"
+                "<code>01.12.2026</code> (bu tarihten bugüne)\n\n"
+                "/iptal ile çık.",
+            )
+            return
+        if text in secim_map:
+            await _csv_aktar_baslat(event, secim_map[text])
+            return
+        await _yaz(event, "❌ Geçersiz seçim. /csv ile tekrar deneyin.")
+        return
+
+    if anahtar == "csv_tarih":
+        _BEKLE.pop(uid)
+        from kitap_botu.telegram.csv_aktarim import tarih_araligi_coz
+        try:
+            tarih_araligi_coz(text)
+        except ValueError as e:
+            _BEKLE[uid] = "csv_tarih"
+            await _yaz(event, f"❌ {e}\nTekrar girin veya /iptal yazın.")
+            return
+        await _csv_aktar_baslat(event, text)
+        return
+
 
 # ===========================================================================
 # YARDIM
@@ -703,6 +849,7 @@ YARDIM_METNI = """ℹ️ <b>Tüm Komutlar</b>
 /kanal_ekle — Yeni kanal ekle (sihirbaz)
 /kanal_sil &lt;ID&gt; — Kanalı kaldır
 /tarama — Geçmiş ve zorla tarama ayarları
+/csv — Kitap kartı arşivini tarih aralığıyla CSV olarak dışa aktar
 /logtemizle — Log dosyasını sıfırla
 
 <b>➕ Sihirbazlar</b>
