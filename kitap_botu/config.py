@@ -113,6 +113,12 @@ MAKS_ARDISIK_HATA: int = 5    # Bu kadar hatadan sonra kaynak dondurulur
 DONDURMA_DAKIKA:   int = 30   # Kaç dakika devre dışı kalır
 
 # ==============================================================================
+# Gemini API (İsteğe Bağlı — /gemini komutu için)
+# ==============================================================================
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL:   str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+
+# ==============================================================================
 # HTTP
 # ==============================================================================
 HTTP_TIMEOUT: int = 15

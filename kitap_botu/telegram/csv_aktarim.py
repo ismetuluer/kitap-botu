@@ -236,16 +236,100 @@ def csv_dosyasi_olustur(satirlar: list[dict[str, str]], dosya_yolu: str) -> str:
     return dosya_yolu
 
 
+def excel_dosyasi_olustur(satirlar: list[dict[str, str]], dosya_yolu: str) -> str:
+    """Satır listesini biçimli Excel (.xlsx) dosyasına yazar."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Kitap Arşivi"
+    ws.views.sheetView[0].showGridLines = True
+
+    baslik_dolgu = PatternFill("solid", fgColor="1E3A5F")
+    baslik_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    cift_dolgu = PatternFill("solid", fgColor="F5F8FC")
+    link_font = Font(name="Calibri", size=10, color="1155CC", underline="single")
+    normal_font = Font(name="Calibri", size=10, color="1F2937")
+    ince_kenar = Side(style="thin", color="D9E1F2")
+    kenarlik = Border(left=ince_kenar, right=ince_kenar, top=ince_kenar, bottom=ince_kenar)
+
+    durum_stilleri = {
+        "Dolu": (PatternFill("solid", fgColor="E6F4EA"), Font(name="Calibri", size=10, bold=True, color="137333")),
+        "Açıklamasız": (PatternFill("solid", fgColor="FEF7E0"), Font(name="Calibri", size=10, bold=True, color="B06000")),
+        "İşlenmemiş": (PatternFill("solid", fgColor="FCE8E6"), Font(name="Calibri", size=10, bold=True, color="C5221F")),
+    }
+
+    ws.append(CSV_SUTUNLARI)
+    ws.row_dimensions[1].height = 26
+    for col_idx in range(1, len(CSV_SUTUNLARI) + 1):
+        hucre = ws.cell(row=1, column=col_idx)
+        hucre.fill = baslik_dolgu
+        hucre.font = baslik_font
+        hucre.alignment = Alignment(horizontal="left", vertical="center")
+        hucre.border = kenarlik
+
+    uzunluklar = [len(s) for s in CSV_SUTUNLARI]
+
+    for satir_no, satir in enumerate(satirlar, start=2):
+        degerler = [satir.get(sutun, "") for sutun in CSV_SUTUNLARI]
+        ws.append(degerler)
+        cift_satir = satir_no % 2 == 0
+
+        for col_idx, sutun_adi in enumerate(CSV_SUTUNLARI, start=1):
+            hucre = ws.cell(row=satir_no, column=col_idx)
+            deger = str(degerler[col_idx - 1] or "")
+            hucre.border = kenarlik
+            hucre.font = normal_font
+            if cift_satir:
+                hucre.fill = cift_dolgu
+
+            if sutun_adi == "Açıklama":
+                hucre.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+            elif sutun_adi == "Kart Durumu" and deger in durum_stilleri:
+                d_fill, d_font = durum_stilleri[deger]
+                hucre.fill = d_fill
+                hucre.font = d_font
+                hucre.alignment = Alignment(horizontal="center", vertical="top")
+            elif sutun_adi == "Mesaj Linki" and deger.startswith("http"):
+                hucre.hyperlink = deger
+                hucre.font = link_font
+                hucre.alignment = Alignment(horizontal="left", vertical="top")
+            else:
+                hucre.alignment = Alignment(horizontal="left", vertical="top")
+
+            if sutun_adi != "Açıklama":
+                uzunluklar[col_idx - 1] = max(uzunluklar[col_idx - 1], min(len(deger), 42))
+
+    for col_idx, sutun_adi in enumerate(CSV_SUTUNLARI, start=1):
+        harf = get_column_letter(col_idx)
+        if sutun_adi == "Açıklama":
+            ws.column_dimensions[harf].width = 58
+        elif sutun_adi == "Mesaj Linki":
+            ws.column_dimensions[harf].width = 36
+        else:
+            ws.column_dimensions[harf].width = max(10, min(uzunluklar[col_idx - 1] + 4, 44))
+
+    ws.freeze_panes = "A2"
+    son_harf = get_column_letter(len(CSV_SUTUNLARI))
+    ws.auto_filter.ref = f"A1:{son_harf}{len(satirlar) + 1}"
+
+    wb.save(dosya_yolu)
+    return dosya_yolu
+
+
 async def kanallardan_csv_aktar(
     client,
     kanallar: list[int],
     kanal_adi_fn,
     baslangic: datetime | None = None,
     bitis: datetime | None = None,
+    bicim: str = "csv",
 ) -> tuple[str, dict[str, int]]:
     """
     Verilen kanallardaki PDF/EPUB mesajlarını tarih aralığına göre tarar,
-    geçici bir CSV dosyası oluşturur ve (dosya_yolu, ozet) döndürür.
+    geçici bir CSV veya Excel (.xlsx) dosyası oluşturur ve (dosya_yolu, ozet) döndürür.
     """
     yerel_tz = datetime.now().astimezone().tzinfo
     satirlar: list[dict[str, str]] = []
@@ -313,6 +397,10 @@ async def kanallardan_csv_aktar(
             logger.exception("CSV aktarımı sırasında kanal okunamadı: %s", kanal_id)
 
     zaman_damgasi = datetime.now().strftime("%Y%m%d_%H%M%S")
-    dosya_yolu = os.path.join(tempfile.gettempdir(), f"metabot_arsiv_{zaman_damgasi}.csv")
-    csv_dosyasi_olustur(satirlar, dosya_yolu)
+    uzanti = "xlsx" if bicim == "xlsx" else "csv"
+    dosya_yolu = os.path.join(tempfile.gettempdir(), f"metabot_arsiv_{zaman_damgasi}.{uzanti}")
+    if uzanti == "xlsx":
+        excel_dosyasi_olustur(satirlar, dosya_yolu)
+    else:
+        csv_dosyasi_olustur(satirlar, dosya_yolu)
     return dosya_yolu, ozet

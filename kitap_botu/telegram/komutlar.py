@@ -14,6 +14,7 @@ INLINE BUTON NEDEN ÇALIŞMIYOR:
 
 import asyncio
 import os
+import re
 from datetime import datetime
 
 from telethon import events, functions, types
@@ -72,6 +73,7 @@ BOT_KOMUTLARI = [
     ("eksik_tara",   "Boş veya açıklamasız kartları geriye tara"),
     ("tarama_durdur","Aktif taramayı durdur"),
     ("csv",          "Kitap kartı arşivini CSV olarak dışa aktar"),
+    ("excel",        "Kitap kartı arşivini biçimli Excel (.xlsx) olarak dışa aktar"),
     ("saglik",       "Scraper sağlık"),
     ("kaynak_ekle",  "Yeni kaynak ekle (sihirbaz)"),
     ("tur_ekle",     "Yeni tür çevirisi ekle"),
@@ -81,6 +83,7 @@ BOT_KOMUTLARI = [
     ("iptal",        "Aktif işlemi iptal et"),
     ("form",         "Kitap altına yazınca boş şablon gösterir (elle doldurma)"),
     ("format",       "Kitap altına yazınca yapay zeka için hazır prompt üretir"),
+    ("gemini",       "Kitap altına yazınca Gemini API ile kartı otomatik doldurur"),
     ("uygula",       "Formu elle doldurduktan sonra kitap altına yazın"),
 ]
 
@@ -148,6 +151,7 @@ Bir komut seçin veya doğrudan yazın:
   /kanallar — Kanal yönetimi
   /tarama — Geçmiş / zorla tarama
   /csv — Arşivi CSV olarak dışa aktar
+  /excel — Arşivi biçimli Excel olarak dışa aktar
   /logtemizle — Log sıfırla
 
 <b>➕ Sihirbazlar</b>
@@ -415,14 +419,93 @@ async def tarama_durdur_handler(event):
         await _yaz(event, "ℹ️ Şu an çalışan bir tarama yok.")
 
 
+def _gemini_sorgulari_coz(arg: str) -> list[str]:
+    ham = (arg or "").strip()
+    if not ham:
+        return []
+    tirnakli = re.findall(r'["“]([^"”]+)["”]', ham)
+    if tirnakli:
+        return [s.strip() for s in tirnakli if s.strip()]
+    if ham.lower() == "eksik":
+        return ["Açıklama bulunamadı", "Açıklama yok"]
+    return [ham]
+
+
+@client.on(events.NewMessage(pattern=r"^/gemini(?:\s+([\s\S]+))?$"))
+async def gemini_toplu_handler(event):
+    if getattr(event.message, "file", None):
+        return
+    if _admin_kontrol(event):
+        return
+
+    arg = (event.pattern_match.group(1) or "").strip()
+    if not arg:
+        await _yaz(
+            event,
+            "✨ <b>Gemini Toplu Eksik Tamamlama</b>\n\n"
+            "Kanallarda tırnak içindeki ifadeyi arayıp eksik metaverili kitapları Gemini ile doldurur.\n\n"
+            "<i>Örnekler:</i>\n"
+            '<code>/gemini "Açıklama yok"</code>\n'
+            '<code>/gemini "Açıklama yok" "bulunamadı"</code>\n'
+            '<code>/gemini "Joseph Conrad"</code>\n'
+            "<code>/gemini eksik</code>\n\n"
+            "Tek kitap için ise kitap dosyasının altına doğrudan <code>/gemini</code> yazın.",
+        )
+        return
+
+    from kitap_botu.telegram.islemci import gemini_anahtari_al
+    api_key = gemini_anahtari_al()
+    if not api_key:
+        await _yaz(event, "⚠️ <code>GEMINI_API_KEY</code> tanımlı değil. .env dosyasına veya kurulum ekranına ekleyin.")
+        return
+
+    sorgular = _gemini_sorgulari_coz(arg)
+    if not sorgular:
+        await _yaz(event, "❌ Geçerli bir arama ifadesi girin.")
+        return
+
+    from kitap_botu.telegram.dinleyiciler import (
+        gemini_toplu_tarama_gorevi, tarama_calisiyor_mu,
+    )
+    if tarama_calisiyor_mu():
+        await _yaz(event, "⏳ Zaten çalışan bir tarama var. Önce /tarama_durdur ile durdurun.")
+        return
+
+    chat = await event.get_input_chat()
+    sorgu_ozet = ", ".join(f'"{s}"' for s in sorgular)
+
+    async def _bitti_bildir(ozet: dict) -> None:
+        durum_str = "durduruldu" if ozet.get("durduruldu") else "tamamlandı"
+        await client.send_message(
+            chat,
+            f"✨ <b>Gemini toplu tamamlama {durum_str}</b>\n\n"
+            f"Arama: <code>{sorgu_ozet}</code>\n"
+            f"Eksik bulunan: <code>{ozet['eksik']}</code>\n"
+            f"Doldurulan: <code>{ozet['guncellenen']}</code>\n"
+            f"Başarısız: <code>{ozet['basarisiz']}</code>",
+            parse_mode="html",
+            link_preview=False,
+        )
+
+    asyncio.create_task(gemini_toplu_tarama_gorevi(sorgular=sorgular, bildirim_callback=_bitti_bildir))
+    await _yaz(
+        event,
+        f"✨ Gemini toplu tamamlama başlatıldı.\n"
+        f"Arama: <code>{sorgu_ozet}</code>\n"
+        f"Durdurmak için /tarama_durdur yazın.",
+    )
+
+
 # ===========================================================================
 # CSV DIŞA AKTARIM
 # ===========================================================================
 
-async def _csv_aktar_baslat(event, arg: str) -> None:
+async def _disa_aktar_baslat(event, arg: str, bicim: str = "csv") -> None:
     from kitap_botu.telegram.csv_aktarim import (
         kanallardan_csv_aktar, tarih_araligi_coz,
     )
+    komut_adi = "/excel" if bicim == "xlsx" else "/csv"
+    etiket_tur = "Excel (.xlsx)" if bicim == "xlsx" else "CSV"
     try:
         baslangic, bitis, etiket = tarih_araligi_coz(arg)
     except ValueError as e:
@@ -430,9 +513,9 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
             event,
             f"❌ {e}\n\n"
             f"<i>Örnekler:</i>\n"
-            f"<code>/csv tumu</code>\n"
-            f"<code>/csv son 7</code>\n"
-            f"<code>/csv 01.12.2026 - 13.12.2026</code>",
+            f"<code>{komut_adi} tumu</code>\n"
+            f"<code>{komut_adi} son 7</code>\n"
+            f"<code>{komut_adi} 01.12.2026 - 13.12.2026</code>",
         )
         return
 
@@ -442,7 +525,7 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
         return
 
     chat = await event.get_input_chat()
-    await _yaz(event, f"⏳ <b>CSV hazırlanıyor...</b>\nAralık: <code>{etiket}</code>")
+    await _yaz(event, f"⏳ <b>{etiket_tur} hazırlanıyor...</b>\nAralık: <code>{etiket}</code>")
 
     async def _calistir() -> None:
         dosya_yolu = None
@@ -453,6 +536,7 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
                 kanal_adi_fn=_kanal_adi,
                 baslangic=baslangic,
                 bitis=bitis,
+                bicim=bicim,
             )
             if ozet["toplam"] == 0:
                 await client.send_message(
@@ -465,7 +549,7 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
                 return
 
             ozet_metin = (
-                f"📥 <b>Kitap Kartı Arşivi (CSV)</b>\n\n"
+                f"📥 <b>Kitap Kartı Arşivi ({etiket_tur})</b>\n\n"
                 f"📅 Aralık: <code>{etiket}</code>\n"
                 f"📢 Kanal: <code>{ozet['kanal_sayisi']}</code>\n"
                 f"📚 Toplam: <code>{ozet['toplam']}</code>\n"
@@ -480,10 +564,10 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
                 parse_mode="html",
             )
         except Exception:
-            logger.exception("CSV dışa aktarma hatası")
+            logger.exception("%s dışa aktarma hatası", etiket_tur)
             await client.send_message(
                 chat,
-                "❌ CSV dosyası oluşturulurken bir hata oluştu.",
+                f"❌ {etiket_tur} dosyası oluşturulurken bir hata oluştu.",
                 parse_mode="html",
             )
         finally:
@@ -496,18 +580,12 @@ async def _csv_aktar_baslat(event, arg: str) -> None:
     asyncio.create_task(_calistir())
 
 
-@client.on(events.NewMessage(pattern=r"^/csv(?:\s+(.+))?$"))
-async def csv_handler(event):
-    if _admin_kontrol(event): return
-    arg = (event.pattern_match.group(1) or "").strip()
-    if arg:
-        await _csv_aktar_baslat(event, arg)
-        return
-
-    _BEKLE[event.sender_id] = "csv_secim"
+async def _disa_aktar_menu(event, bicim: str = "csv") -> None:
+    baslik = "Excel (.xlsx) Dışa Aktarma" if bicim == "xlsx" else "CSV Dışa Aktarma"
+    _BEKLE[event.sender_id] = f"disa_aktar_secim:{bicim}"
     await _yaz(
         event,
-        "📥 <b>CSV Dışa Aktarma</b>\n\n"
+        f"📥 <b>{baslik}</b>\n\n"
         "<b>1</b> — Bugün\n"
         "<b>2</b> — Son 7 gün\n"
         "<b>3</b> — Son 30 gün\n"
@@ -516,6 +594,26 @@ async def csv_handler(event):
         "<b>6</b> — Tüm arşiv\n\n"
         "<i>Seçiminizi yazın veya /iptal ile çıkın.</i>",
     )
+
+
+@client.on(events.NewMessage(pattern=r"^/csv(?:\s+(.+))?$"))
+async def csv_handler(event):
+    if _admin_kontrol(event): return
+    arg = (event.pattern_match.group(1) or "").strip()
+    if arg:
+        await _disa_aktar_baslat(event, arg, bicim="csv")
+        return
+    await _disa_aktar_menu(event, bicim="csv")
+
+
+@client.on(events.NewMessage(pattern=r"^/excel(?:\s+(.+))?$"))
+async def excel_handler(event):
+    if _admin_kontrol(event): return
+    arg = (event.pattern_match.group(1) or "").strip()
+    if arg:
+        await _disa_aktar_baslat(event, arg, bicim="xlsx")
+        return
+    await _disa_aktar_menu(event, bicim="xlsx")
 
 
 # ===========================================================================
@@ -784,8 +882,10 @@ async def ozel_mesaj_handler(event):
             await _yaz(event, "❌ Sayı girin.")
         return
 
-    # CSV menüsü seçimi
-    if anahtar == "csv_secim":
+    # CSV / Excel menüsü seçimi
+    if anahtar.startswith("disa_aktar_secim:"):
+        bicim = anahtar.split(":", 1)[1]
+        komut_adi = "/excel" if bicim == "xlsx" else "/csv"
         _BEKLE.pop(uid)
         secim_map = {
             "1": "bugun",
@@ -795,7 +895,7 @@ async def ozel_mesaj_handler(event):
             "6": "tumu",
         }
         if text == "5":
-            _BEKLE[uid] = "csv_tarih"
+            _BEKLE[uid] = f"disa_aktar_tarih:{bicim}"
             await _yaz(
                 event,
                 "📅 <b>Özel Tarih Aralığı</b>\n\n"
@@ -808,21 +908,22 @@ async def ozel_mesaj_handler(event):
             )
             return
         if text in secim_map:
-            await _csv_aktar_baslat(event, secim_map[text])
+            await _disa_aktar_baslat(event, secim_map[text], bicim=bicim)
             return
-        await _yaz(event, "❌ Geçersiz seçim. /csv ile tekrar deneyin.")
+        await _yaz(event, f"❌ Geçersiz seçim. {komut_adi} ile tekrar deneyin.")
         return
 
-    if anahtar == "csv_tarih":
+    if anahtar.startswith("disa_aktar_tarih:"):
+        bicim = anahtar.split(":", 1)[1]
         _BEKLE.pop(uid)
         from kitap_botu.telegram.csv_aktarim import tarih_araligi_coz
         try:
             tarih_araligi_coz(text)
         except ValueError as e:
-            _BEKLE[uid] = "csv_tarih"
+            _BEKLE[uid] = anahtar
             await _yaz(event, f"❌ {e}\nTekrar girin veya /iptal yazın.")
             return
-        await _csv_aktar_baslat(event, text)
+        await _disa_aktar_baslat(event, text, bicim=bicim)
         return
 
 
@@ -850,6 +951,7 @@ YARDIM_METNI = """ℹ️ <b>Tüm Komutlar</b>
 /kanal_sil &lt;ID&gt; — Kanalı kaldır
 /tarama — Geçmiş ve zorla tarama ayarları
 /csv — Kitap kartı arşivini tarih aralığıyla CSV olarak dışa aktar
+/excel — Kitap kartı arşivini tarih aralığıyla biçimli Excel olarak dışa aktar
 /logtemizle — Log dosyasını sıfırla
 
 <b>➕ Sihirbazlar</b>
@@ -860,6 +962,8 @@ YARDIM_METNI = """ℹ️ <b>Tüm Komutlar</b>
 Mesajın üzerine kitap linki yaz → Bilgiyi zorla güncelle
 /good &lt;goodreads_linki&gt; → Puan/tür güncelle (mevcut veriyi ezmez)
 /form → Boş şablon gösterir, elle doldurmak için
+/format → Yapay zeka için hazır bilgi kartı istemi üretir
+/gemini → Gemini API ile bilgi kartını otomatik doldurur
 /uygula → Formu doldurduktan sonra yazın; hiçbir arama yapılmadan
           yazdığınız aynen kaydedilir
 

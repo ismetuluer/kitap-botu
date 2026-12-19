@@ -90,6 +90,9 @@ def _env_yaz(yol: Path, degerler: dict[str, str]) -> None:
         "# Yonetici Telegram kullanici ID'si (istege bagli)",
         f"BOT_ADMIN_ID={degerler.get('BOT_ADMIN_ID', '').strip()}",
         "",
+        "# Gemini API anahtari (istege bagli - /gemini komutu icin)",
+        f"GEMINI_API_KEY={degerler.get('GEMINI_API_KEY', '').strip()}",
+        "",
     ]
     yol.parent.mkdir(parents=True, exist_ok=True)
     yol.write_text("\n".join(satirlar), encoding="utf-8")
@@ -232,6 +235,14 @@ def _gui_form_ac(yol: Path) -> bool:
             "Örnek:\n987654321",
             None,
         ),
+        (
+            "GEMINI_API_KEY",
+            "Gemini API Anahtarı",
+            "İsteğe bağlıdır. Telegram'da kitap altına /gemini yazdığınızda kartı otomatik doldurmak için kullanılır.\n\n"
+            "Nasıl alınır?\n"
+            "Google AI Studio'dan (aistudio.google.com/apikey) ücretsiz bir API anahtarı oluşturabilirsiniz.",
+            "https://aistudio.google.com/apikey",
+        ),
     ]
 
     girdiler: dict[str, tk.StringVar] = {}
@@ -314,6 +325,8 @@ def _terminal_form_ac(yol: Path) -> bool:
             or mevcut.get("KANAL_ISIMLERI", ""),
             "BOT_ADMIN_ID": input(f"BOT_ADMIN_ID (istege bagli) [{mevcut.get('BOT_ADMIN_ID', '')}]: ").strip()
             or mevcut.get("BOT_ADMIN_ID", ""),
+            "GEMINI_API_KEY": input(f"GEMINI_API_KEY (istege bagli) [{mevcut.get('GEMINI_API_KEY', '')}]: ").strip()
+            or mevcut.get("GEMINI_API_KEY", ""),
         }
         hata = _dogrula(degerler)
         if hata:

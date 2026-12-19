@@ -24,7 +24,9 @@ from kitap_botu.config import (
 )
 from kitap_botu.logger import get_logger
 from kitap_botu.telegram.client import client
-from kitap_botu.telegram.islemci import islem_yap, KILIT_SIMGESI, mesaj_bicimli_mi
+from kitap_botu.telegram.islemci import (
+    gemini_ile_kart_doldur, islem_yap, KILIT_SIMGESI, mesaj_bicimli_mi,
+)
 
 logger = get_logger(__name__)
 
@@ -87,8 +89,8 @@ async def yeni_mesaj_handler(event):
 @client.on(events.MessageEdited(chats=HEDEF_KANALLAR))
 async def duzenleme_handler(event):
     text = event.message.text or ""
-    # /format komutu kilitli mesajlarda bile yeniden prompt üretmek için çalışır.
-    format_istegi = bool(re.search(r"(^|\s)/format(\s|$)", text))
+    # /format ve /gemini komutları kilitli mesajlarda bile çalışır.
+    format_istegi = bool(re.search(r"(^|\s)/(format|gemini)(\s|$)", text))
     # 🔒 simgesi varsa MetaBot asla arama yapmaz.
     # Yalnızca henüz düz metin olan yeni yapıştırılmış kartı tek sefer
     # biçimlendirmek için islem_yap'a geçirir; zaten biçimli ise atlar.
@@ -309,6 +311,108 @@ async def _eksik_tarama() -> dict:
         "kontrol": eksik_bulunan,
         "eksik": eksik_bulunan,
         "guncellenen": guncellenen,
+        "durduruldu": durduruldu,
+    }
+
+
+async def gemini_toplu_tarama_gorevi(
+    sorgular: list[str],
+    bildirim_callback=None,
+) -> None:
+    """
+    Telegram sunucu aramasıyla verilen sorgu ifadelerini kanallarda arar,
+    eksik metaverili PDF/EPUB kartlarını Gemini API ile tamamlar.
+    """
+    global _tarama_calisiyor, _tarama_durdur
+    if _tarama_calisiyor:
+        logger.warning("Zaten aktif bir tarama var — Gemini toplu taraması başlatılmadı.")
+        return
+    _tarama_calisiyor = True
+    _tarama_durdur = False
+    try:
+        ozet = await _gemini_toplu_tarama(sorgular)
+        if bildirim_callback:
+            try:
+                await bildirim_callback(ozet)
+            except Exception:
+                logger.debug("Gemini tarama bildirim hatası", exc_info=True)
+    finally:
+        _tarama_calisiyor = False
+        _tarama_durdur = False
+
+
+async def _gemini_toplu_tarama(sorgular: list[str]) -> dict:
+    logger.info("Gemini toplu eksik kart taraması başlıyor: %s", sorgular)
+    durum.guncelle(islem_tipi="Gemini Taraması")
+    panel.olay_yaz("TARAMA", "Gemini eksik kart araması", ", ".join(sorgular))
+    await asyncio.sleep(1)
+
+    limit = ayarlar.al("tarama_limiti") or GECMIS_TARAMA_LIMIT
+    eksik_bulunan = 0
+    guncellenen = 0
+    basarisiz = 0
+    durduruldu = False
+
+    for kanal_id in HEDEF_KANALLAR:
+        if _tarama_durdur:
+            durduruldu = True
+            break
+        kanal_adi = _kanal_adi_bul(kanal_id)
+        gorulen_idler: set[int] = set()
+
+        for ifade in sorgular:
+            if _tarama_durdur:
+                durduruldu = True
+                break
+            logger.info("Gemini sunucu araması: %s | '%s'", kanal_adi, ifade)
+
+            try:
+                async for mesaj in client.iter_messages(
+                    kanal_id,
+                    limit=limit,
+                    search=ifade,
+                    filter=types.InputMessagesFilterDocument(),
+                ):
+                    if _tarama_durdur:
+                        durduruldu = True
+                        break
+                    if mesaj.id in gorulen_idler:
+                        continue
+                    gorulen_idler.add(mesaj.id)
+
+                    if not mesaj.file or not mesaj.file.name:
+                        continue
+                    ad_kucuk = mesaj.file.name.lower()
+                    if not (ad_kucuk.endswith(".pdf") or ad_kucuk.endswith(".epub")):
+                        continue
+                    if not eksik_kart_mi(mesaj.text):
+                        continue
+
+                    eksik_bulunan += 1
+                    basarili = await gemini_ile_kart_doldur(mesaj, hata_yaz=False)
+                    if basarili:
+                        guncellenen += 1
+                    else:
+                        basarisiz += 1
+                    await asyncio.sleep(5)
+            except Exception:
+                logger.exception("Gemini sunucu araması hatası: %s (%s)", kanal_adi, ifade)
+
+    durum_metni = "Durduruldu" if durduruldu else "Tamamlandı"
+    logger.info(
+        "Gemini toplu tarama %s — eksik: %d, güncellenen: %d, başarısız: %d",
+        durum_metni, eksik_bulunan, guncellenen, basarisiz,
+    )
+    panel.olay_yaz(
+        "TARAMA",
+        f"Gemini tarama {durum_metni.lower()}",
+        f"{guncellenen}/{eksik_bulunan} kart dolduruldu",
+    )
+    durum.guncelle(islem_tipi="Canlı Bekleme Modu")
+    return {
+        "eksik": eksik_bulunan,
+        "guncellenen": guncellenen,
+        "basarisiz": basarisiz,
         "durduruldu": durduruldu,
     }
 

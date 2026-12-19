@@ -4,15 +4,19 @@ telegram/islemci.py — MetaBot mesaj işleme çekirdeği v1.0
 
 import asyncio
 import html
+import os
 import re
 import time
 
 from telethon.errors import MessageNotModifiedError
 
 from kitap_botu import ayarlar
+from kitap_botu import config
 from kitap_botu import durum
 from kitap_botu import panel
 from kitap_botu.arama import kitap_bilgisi_getir, zenginlestir, katki_ekle, _run
+from kitap_botu.gemini_client import gemini_kart_uret
+from kitap_botu.kurulum import env_yukle
 from kitap_botu.logger import get_logger
 from kitap_botu.metin.temizleme import metni_temizle, basit_bilgi_cikar
 from kitap_botu.scrapers import goodreads
@@ -423,6 +427,92 @@ def uygula_isle(text: str) -> str:
 
 
 
+def gemini_anahtari_al() -> str:
+    """GEMINI_API_KEY değerini okur; boşsa .env dosyasını yeniden yükler."""
+    api_key = (os.getenv("GEMINI_API_KEY") or config.GEMINI_API_KEY or "").strip()
+    if not api_key:
+        env_yukle()
+        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    return api_key
+
+
+async def gemini_ile_kart_doldur(mesaj, hata_yaz: bool = True) -> bool:
+    """
+    Bir PDF/EPUB mesajının dosya adından /format istemini oluşturup Gemini API
+    üzerinden bilgi kartı üretir ve mesajı HTML kart olarak günceller.
+    """
+    if not getattr(mesaj, "file", None) or not getattr(mesaj.file, "name", None):
+        return False
+    dosya_adi = mesaj.file.name.lower()
+    if not (dosya_adi.endswith(".pdf") or dosya_adi.endswith(".epub")):
+        return False
+
+    api_key = gemini_anahtari_al()
+    if not api_key:
+        if hata_yaz:
+            try:
+                await mesaj.edit(
+                    text="⚠️ GEMINI_API_KEY tanımlı değil. .env dosyasına veya kurulum ekranına ekleyin.",
+                    parse_mode=None,
+                    link_preview=False,
+                )
+            except Exception:
+                logger.warning("GEMINI_API_KEY eksik uyarısı yazılamadı", exc_info=True)
+        return False
+
+    baslangic_ts = time.monotonic()
+    dosya_turu = "PDF" if dosya_adi.endswith(".pdf") else "EPUB"
+    durum_bilgisi = durum_belirle(mesaj.file.name)
+    basit = basit_bilgi_cikar(mesaj.file.name)
+    prompt_metni = ai_format_promptu_olustur(
+        yazar=basit.get("yazar") or "",
+        baslik=basit.get("baslik") or "",
+        dosya_turu=dosya_turu,
+        durum_bilgisi=durum_bilgisi,
+    )
+    try:
+        ham_yanit = await asyncio.to_thread(
+            gemini_kart_uret,
+            prompt_metni,
+            api_key,
+            os.getenv("GEMINI_MODEL") or config.GEMINI_MODEL,
+        )
+        if "👤" not in ham_yanit and "📘" not in ham_yanit:
+            logger.warning("/gemini geçerli kart döndürmedi (%s): %s", mesaj.file.name, ham_yanit[:150])
+            if hata_yaz:
+                await mesaj.edit(
+                    text="⚠️ Gemini bu kitap için doğrulanmış kart üretemedi (kitap verisi bulunamadı veya arama kotası doldu).",
+                    parse_mode=None,
+                    link_preview=False,
+                )
+            return False
+        bicimli = kilitli_kart_bicimlendir(ham_yanit)
+        async with _kilidi_al():
+            await mesaj.edit(text=bicimli, parse_mode="html", link_preview=False)
+        logger.info("✨ /gemini kartı dolduruldu: %s", mesaj.file.name)
+        panel.sonuc_yaz(
+            "GEMINI",
+            basit.get("baslik") or mesaj.file.name,
+            "Gemini ile dolduruldu",
+            time.monotonic() - baslangic_ts,
+        )
+        return True
+    except MessageNotModifiedError:
+        return False
+    except Exception as exc:
+        logger.warning("/gemini kartı oluşturulurken hata: %s", exc, exc_info=True)
+        if hata_yaz:
+            try:
+                await mesaj.edit(
+                    text=f"❌ Gemini kartı oluşturulamadı: {exc}",
+                    parse_mode=None,
+                    link_preview=False,
+                )
+            except Exception:
+                pass
+        return False
+
+
 async def islem_yap(
     mesaj,
     zorla_guncelle: bool = False,
@@ -459,6 +549,13 @@ async def islem_yap(
             pass
         except Exception:
             logger.warning("/format promptu yazılırken hata", exc_info=True)
+        return
+
+    # ── /gemini ────────────────────────────────────────────────────────────
+    # /format ile aynı istemi Gemini API'sine gönderir, gelen yanıtı
+    # kilitli_kart_bicimlendir() ile HTML karta çevirip mesajı günceller.
+    if re.search(r"(^|\s)/gemini(\s|$)", text):
+        await gemini_ile_kart_doldur(mesaj, hata_yaz=True)
         return
 
     # ── Kilitli mesaj (🔒) ─────────────────────────────────────────────────
